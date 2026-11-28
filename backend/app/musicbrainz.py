@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -47,13 +48,23 @@ def _mb(path: str, **params):
     global _mb_last
     params["fmt"] = "json"
     with _mb_lock:
-        wait = 1.1 - (time.time() - _mb_last)
-        if wait > 0:
-            time.sleep(wait)
-        try:
-            return _get(f"{MB}/{path}", params)
-        finally:
-            _mb_last = time.time()
+        for attempt in range(5):
+            wait = 1.1 - (time.time() - _mb_last)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                return _get(f"{MB}/{path}", params)
+            except urllib.error.HTTPError as e:
+                # 503 = MusicBrainz ist ausgelastet oder bremst: kurz warten und noch einmal
+                if e.code not in (429, 502, 503, 504) or attempt == 4:
+                    raise
+                try:
+                    pause = float(e.headers.get("Retry-After") or 0)
+                except ValueError:
+                    pause = 0
+                time.sleep(max(pause, 1.5 * (attempt + 1)))
+            finally:
+                _mb_last = time.time()
 
 
 # ---------------------------------------------------------------- Zwischenspeicher
@@ -226,6 +237,8 @@ def album(artist_name: str, title: str) -> dict:
                                            for c in g.get("artist-credit") or [])] or []
         if not hits:
             return {"found": False}
+        # Album vor Single/EP, Studioalbum vor Live/Zusammenstellung
+        hits.sort(key=lambda g: (g.get("primary-type") != "Album", bool(g.get("secondary-types")), -(g.get("score") or 0)))
         g = hits[0]
         label = None
         try:
@@ -241,4 +254,4 @@ def album(artist_name: str, title: str) -> dict:
         return {"found": True, "id": g["id"], "title": g.get("title"), "date": g.get("first-release-date"),
                 "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
                 "url": f"https://musicbrainz.org/release-group/{g['id']}"}
-    return _cached(f"album|{norm(artist_name)}|{norm(title)}", build)
+    return _cached(f"album2|{norm(artist_name)}|{norm(title)}", build)
