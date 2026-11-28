@@ -1177,6 +1177,19 @@ vol.oninput = () => { player.setVolume(vol.value / 100); vol.style.setProperty('
 
 $('#search').addEventListener('input', (e) => onSearchInput(e.target.value));
 $('#search').addEventListener('focus', () => { if (current.view !== 'suche' && $('#search').value) onSearchInput($('#search').value); });
+/* Hell (Vinyl-Rot) oder dunkel (Mitternacht & Kupfer). Ohne Wahl folgt die App dem Gerät. */
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t === 'light' || t === 'dark') root.dataset.theme = t; else delete root.dataset.theme;
+}
+$('#theme-btn').onclick = () => {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === 'dark'
+    : matchMedia('(prefers-color-scheme: dark)').matches;
+  const t = dark ? 'light' : 'dark';
+  applyTheme(t);
+  store.set('theme', t);
+};
 $('#back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/alben'));
 $('.device').addEventListener('click', () => { if ($('.device').classList.contains('clickable')) pickDevice(); });
 
