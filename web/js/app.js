@@ -643,8 +643,8 @@ async function albumMb(a) {
   now.innerHTML = [date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
     `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`,
     local ? (applied
-      ? `<p class="mb-applied">Cover und Titel sind von MusicBrainz übernommen. <button class="link" data-mb-undo>Rückgängig</button></p>`
-      : `<button class="btn mb-take" data-mb-take>Cover und Titel von MusicBrainz übernehmen …</button>`) : ''].filter(Boolean).join('');
+      ? `<p class="mb-applied">Daten von MusicBrainz sind übernommen. <button class="link" data-mb-undo>Rückgängig</button></p>`
+      : `<button class="btn mb-take" data-mb-take>Cover oder Titel von MusicBrainz übernehmen …</button>`) : ''].filter(Boolean).join('');
   now.querySelector('[data-mb-take]')?.addEventListener('click', () => mbDialog(a));
   now.querySelector('[data-mb-undo]')?.addEventListener('click', async () => {
     await api.mbUndo(a.id).catch(() => null);
@@ -676,16 +676,20 @@ async function mbDialog(a) {
       </div></div>
     ${changed.length ? `<div class="mb-tracks">${changed.map((t) => `<div><span class="muted">${esc(t.old)}</span> → <b>${esc(t.new)}</b></div>`).join('')}</div>` : '<p class="muted">Die Liedtitel stimmen schon.</p>'}
     <p class="muted" style="font-size:13px">Das wird nur in BulldogBeats gespeichert. Deine Musikdateien bleiben unverändert, und du kannst es jederzeit rückgängig machen.</p>
-    <button class="sheet-item" data-yes><b>Übernehmen</b></button><button class="sheet-item" data-close-sheet><b>Abbrechen</b></button>`;
-  body.querySelector('[data-yes]').onclick = async (e) => {
+    <button class="sheet-item" data-cover-only><b>Nur Cover übernehmen</b></button>
+    <button class="sheet-item" data-yes><b>Cover, Titel und Jahr übernehmen</b></button>
+    <button class="sheet-item" data-close-sheet><b>Abbrechen</b></button>`;
+  const take = (coverOnly) => async (e) => {
     e.currentTarget.querySelector('b').textContent = 'Wird übernommen …';
     try {
-      const r = await api.mbApply(a.id);
+      const r = await api.mbApply(a.id, coverOnly);
       closeSheet();
       toast(`Übernommen: ${[r.cover ? 'Cover' : '', r.titles ? `${r.titles} Liedtitel` : '', r.year ? `Jahr ${r.year}` : ''].filter(Boolean).join(', ') || 'nichts Neues'}.`);
       await reloadAfterMb();
-    } catch (err) { closeSheet(); toast('Das hat nicht geklappt: ' + err.message); }
+    } catch (err) { closeSheet(); toast(coverOnly ? err.message : 'Das hat nicht geklappt: ' + err.message); }
   };
+  body.querySelector('[data-cover-only]').onclick = take(true);
+  body.querySelector('[data-yes]').onclick = take(false);
 }
 
 /** Interpretenseite ergänzen: Foto und die Alben bei Spotify, die nicht in der Sammlung sind. */

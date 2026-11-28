@@ -225,6 +225,8 @@ def mb_apply(aid: str, cover: bool = True, titles: bool = True, year: bool = Tru
             (d / f"{aid}.jpg").write_bytes(img)
             data["cover"] = True
             got_cover = True
+    if not got_cover and "year" not in data and "tracks" not in data:
+        raise HTTPException(404, "Bei MusicBrainz gibt es für dieses Album leider kein Cover.")
     with db.writing() as w:
         w.execute("INSERT OR REPLACE INTO album_mb VALUES(?,?,?)", (aid, json.dumps(data, ensure_ascii=False), time.time()))
     _bump_version()

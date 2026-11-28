@@ -70,7 +70,7 @@ export const api = {
   kinds: () => get('/api/kinds'),
   artistInfo: (name) => get(`/api/info/artist?name=${encodeURIComponent(name)}`),
   mbPreview: (id) => get(`/api/album/${encodeURIComponent(id)}/mb`),
-  mbApply: (id) => fetch(`/api/album/${encodeURIComponent(id)}/mb`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
+  mbApply: (id, coverOnly) => fetch(`/api/album/${encodeURIComponent(id)}/mb${coverOnly ? '?titles=false&year=false' : ''}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   mbUndo: (id) => fetch(`/api/album/${encodeURIComponent(id)}/mb`, { method: 'DELETE' }).then((r) => r.json()),
   albumInfo: (artist, title) => get(`/api/info/album?${new URLSearchParams({ artist, title })}`),
   setKind: (id, kind) => fetch(`/api/kinds/${encodeURIComponent(id)}?kind=${encodeURIComponent(kind || '')}`, { method: 'PUT' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
