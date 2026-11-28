@@ -645,7 +645,7 @@ async function albumMb(a) {
 /** Interpretenseite ergänzen: Foto und die Alben bei Spotify, die nicht in der Sammlung sind. */
 async function artistFromSpotify(name, shown, key) {
   try {
-    const ar = await spotify.artistByName(name);
+    const { ar, albums } = await spotify.artistWithAlbums(name);
     if (!ar || current.key !== key) return;
     const photo = content.querySelector('.artist-photo');
     if (photo && ar.image) {
@@ -653,8 +653,6 @@ async function artistFromSpotify(name, shown, key) {
       photo.insertAdjacentHTML('beforeend', heroImgs(ar.image));
       artistPage.spPhoto = true;
     }
-    const albums = await spotify.artistAlbums(ar.id);
-    if (current.key !== key) return;
     artistPage.sp = albums;
     renderDisco();
     const seen = new Set(shown.map(keyOf));
@@ -669,7 +667,11 @@ async function artistFromSpotify(name, shown, key) {
     missing.sort((x, y) => (x.year || 0) - (y.year || 0));
     $('#artist-spotify').outerHTML = `<section class="stack" style="gap:14px"><h2 class="section">Bei Spotify, nicht in deiner Sammlung</h2>
       <div class="grid">${missing.map((a) => albumTile(a, a.year || '')).join('')}</div></section>`;
-  } catch (e) { console.warn('Spotify-Interpret', e); }
+  } catch (e) {
+    console.warn('Spotify-Interpret', e);
+    const el = current.key === key && $('#artist-spotify');
+    if (el) el.innerHTML = `<p class="muted" style="margin:0">Die Alben bei Spotify ließen sich gerade nicht laden: ${esc(e.message)}</p>`;
+  }
 }
 
 // ---------------------------------------------------------------- Suche

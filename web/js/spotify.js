@@ -124,7 +124,13 @@ export async function call(path, { method = 'GET', body, query } = {}) {
       body: body ? JSON.stringify(body) : undefined,
     });
     if (r.status === 429) {
-      await sleep(Math.min(30, parseInt(r.headers.get('Retry-After') || '2', 10)) * 1000);
+      const wait = parseInt(r.headers.get('Retry-After') || '2', 10);
+      if (wait > 30) {
+        const e = new Error(`Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa ${Math.max(1, Math.round(wait / 60))} Minuten geht es wieder.`);
+        e.status = 429;
+        throw e;
+      }
+      await sleep(wait * 1000);
       continue;
     }
     if (r.status === 401 && attempt === 0) { token.expires = 0; continue; }
@@ -442,6 +448,18 @@ export async function position() {
 
 // ---------------------------------------------------------------- Interpreten
 /** Interpreten bei Spotify über den Namen finden (genauer Treffer, sonst null). */
+/** Interpret und seine Alben bei Spotify, eine Woche im Browser gemerkt (spart Anfragen; Spotify bremst sonst). */
+export async function artistWithAlbums(name) {
+  const key = 'bb.sp.artist.' + norm(name);
+  const hit = ls.get(key);
+  if (hit && Date.now() - hit.at < 7 * 864e5) return hit;
+  const ar = await artistByName(name);
+  const albums = ar ? await artistAlbums(ar.id) : [];
+  const out = { ar, albums, at: Date.now() };
+  ls.set(key, out);
+  return out;
+}
+
 export async function artistByName(name) {
   const d = await search(`artist:${name}`, 'artist', 10);
   const items = (d?.artists?.items ?? []).filter(Boolean);
