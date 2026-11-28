@@ -224,6 +224,52 @@ def artist(name: str, titles: list[str] | None = None) -> dict:
 
 # ---------------------------------------------------------------- Album
 
+CAA = os.environ.get("COVERART_URL", "https://coverartarchive.org").rstrip("/")
+
+
+def release_tracks(rg_id: str, n_tracks: int) -> dict | None:
+    """Die Veröffentlichung einer Album-Gruppe, deren Titelzahl zur eigenen Datei-Sammlung passt."""
+    rels = _mb("release", **{"release-group": rg_id}, inc="recordings+artist-credits+media", limit=50).get("releases", [])
+    if not rels:
+        return None
+
+    def count(r):
+        return sum(len(m.get("tracks") or []) for m in r.get("media") or [])
+
+    def key(r):
+        caa = r.get("cover-art-archive") or {}
+        return (count(r) != n_tracks, r.get("status") not in (None, "Official"), not caa.get("front"),
+                abs(count(r) - n_tracks), r.get("date") or "9999")
+    r = sorted(rels, key=key)[0]
+    tracks = []
+    for disc, m in enumerate(r.get("media") or [], 1):
+        for t in m.get("tracks") or []:
+            ac = t.get("artist-credit") or (t.get("recording") or {}).get("artist-credit") or []
+            artist = "".join((c.get("name") or "") + (c.get("joinphrase") or "") for c in ac).strip()
+            tracks.append({"disc": disc, "pos": t.get("position"), "title": t.get("title") or (t.get("recording") or {}).get("title"),
+                           "artist": artist or None, "length": (t.get("length") or 0) / 1000 or None})
+    caa = r.get("cover-art-archive") or {}
+    return {"id": r["id"], "date": r.get("date"), "title": r.get("title"), "country": r.get("country"),
+            "front": bool(caa.get("front")), "tracks": tracks, "count_match": len(tracks) == n_tracks}
+
+
+def cover_url(release_id: str | None, rg_id: str, size: int = 1200) -> str:
+    return f"{CAA}/release/{release_id}/front-{size}" if release_id else f"{CAA}/release-group/{rg_id}/front-{size}"
+
+
+def download_cover(release_id: str | None, rg_id: str) -> bytes | None:
+    for url in ([cover_url(release_id, rg_id)] if release_id else []) + [cover_url(None, rg_id)]:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = r.read()
+                if len(data) > 1000:
+                    return data
+        except Exception as e:
+            log.info("Cover %s: %s", url, e)
+    return None
+
+
 def album(artist_name: str, title: str) -> dict:
     def build():
         various = norm(artist_name) in ("verschiedene interpreten", "various artists", "")

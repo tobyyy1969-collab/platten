@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -69,12 +70,26 @@ def _version() -> str:
 
 # ---------------------------------------------------------------- Bibliothek
 
-def _album_out(r) -> dict:
-    return {"id": r["id"], "title": r["title"], "artist": r["artist"], "year": r["year"],
+def _mb_over(aid: str | None = None) -> dict:
+    """Von MusicBrainz übernommene Daten (alle oder für ein Album)."""
+    con = db.connect()
+    rows = con.execute("SELECT album_id, data FROM album_mb" + (" WHERE album_id=?" if aid else ""),
+                       (aid,) if aid else ()).fetchall()
+    return {r[0]: json.loads(r[1]) for r in rows}
+
+
+def _bump_version() -> None:
+    with db.writing() as w:
+        w.execute("INSERT OR REPLACE INTO meta VALUES('library_version', ?)", (str(time.time()),))
+
+
+def _album_out(r, ov: dict | None = None) -> dict:
+    ov = ov or {}
+    return {"id": r["id"], "title": r["title"], "artist": r["artist"], "year": ov.get("year") or r["year"],
             "formats": (r["formats"] or "").split(",") if r["formats"] else [],
             "quality": r["quality"], "tracks": r["track_count"], "added": r["added"],
             "compilation": bool(r["compilation"]), "kind": r["kind"] or "solo",
-            "cover": bool(r["cover_path"] or r["cover_track"])}
+            "cover": bool(r["cover_path"] or r["cover_track"] or ov.get("cover")), "mb": bool(ov)}
 
 
 @app.get("/api/status")
@@ -104,7 +119,8 @@ def albums(request: Request):
     if request.headers.get("if-none-match") == f'"{v}"':
         return Response(status_code=304)
     rows = db.connect().execute("SELECT * FROM albums").fetchall()
-    return JSONResponse({"version": v, "albums": [_album_out(r) for r in rows]},
+    ov = _mb_over()
+    return JSONResponse({"version": v, "albums": [_album_out(r, ov.get(r["id"])) for r in rows]},
                         headers={"ETag": f'"{v}"', "Cache-Control": "no-cache"})
 
 
@@ -140,6 +156,92 @@ def info_album(artist: str, title: str):
     return musicbrainz.album(artist, title)
 
 
+def _mb_plan(aid: str) -> dict:
+    """Was von MusicBrainz übernommen würde: Cover, Jahr und Liedtitel (je Format in der Reihenfolge des Albums)."""
+    con = db.connect()
+    a = con.execute("SELECT * FROM albums WHERE id=?", (aid,)).fetchone()
+    if not a:
+        raise HTTPException(404, "Album nicht gefunden")
+    info = musicbrainz.album(a["artist"], a["title"])
+    if not info.get("found"):
+        return {"found": False, "error": info.get("error")}
+    rows = con.execute("SELECT * FROM tracks WHERE album_id=? ORDER BY format, COALESCE(disc,1), COALESCE(track,999), path",
+                       (aid,)).fetchall()
+    by_fmt: dict[str, list] = {}
+    for r in rows:
+        by_fmt.setdefault(r["format"], []).append(r)
+    main = by_fmt.get((a["formats"] or "FLAC").split(",")[0]) or rows
+    try:
+        rel = musicbrainz.release_tracks(info["id"], len(main))
+    except Exception as e:
+        log.warning("MusicBrainz-Titelliste %s: %s", aid, e)
+        return {"found": False, "error": "MusicBrainz ist gerade nicht erreichbar. Bitte gleich noch einmal versuchen."}
+    mb_tracks = (rel or {}).get("tracks") or []
+    various = scanner.is_various(a["artist"])
+    fixes, preview = {}, []
+    for fmt, trs in by_fmt.items():
+        for i, r in enumerate(trs):
+            if i >= len(mb_tracks):
+                break
+            m = mb_tracks[i]
+            fix = {"title": m["title"], "track": i + 1 if len({t["disc"] for t in trs}) <= 1 else m["pos"],
+                   "artist": m["artist"] if (various or (m["artist"] and scanner.norm(m["artist"]) != scanner.norm(a["artist"]))) else a["artist"]}
+            fixes[str(r["id"])] = fix
+            if trs is main:
+                preview.append({"id": r["id"], "old": r["title"], "new": m["title"], "artist": fix["artist"]})
+    year = int(info["date"][:4]) if (info.get("date") or "")[:4].isdigit() else None
+    return {"found": True, "rg": info["id"], "release": (rel or {}).get("id"), "url": info.get("url"),
+            "date": info.get("date"), "year": year, "label": info.get("label"),
+            "cover_url": musicbrainz.cover_url((rel or {}).get("id") if (rel or {}).get("front") else None, info["id"], 500),
+            "has_cover": bool(a["cover_path"] or a["cover_track"]), "count_local": len(main), "count_mb": len(mb_tracks),
+            "count_match": len(mb_tracks) == len(main), "tracks": preview, "fixes": fixes,
+            "applied": bool(_mb_over(aid))}
+
+
+@app.get("/api/album/{aid}/mb")
+def mb_preview(aid: str):
+    p = _mb_plan(aid)
+    p.pop("fixes", None)
+    return p
+
+
+@app.post("/api/album/{aid}/mb")
+def mb_apply(aid: str, cover: bool = True, titles: bool = True, year: bool = True):
+    """Daten von MusicBrainz übernehmen – nur in die App-Datenbank, die Musikdateien bleiben unverändert."""
+    p = _mb_plan(aid)
+    if not p.get("found"):
+        raise HTTPException(404, p.get("error") or "Bei MusicBrainz nicht gefunden")
+    data = {"rg": p["rg"], "release": p["release"], "applied": time.time()}
+    if year and p["year"]:
+        data["year"] = p["year"]
+    if titles:
+        data["tracks"] = p["fixes"]
+    got_cover = False
+    if cover:
+        img = musicbrainz.download_cover(p["release"], p["rg"])
+        if img:
+            d = config.DATA_DIR / "covers" / "mb"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{aid}.jpg").write_bytes(img)
+            data["cover"] = True
+            got_cover = True
+    with db.writing() as w:
+        w.execute("INSERT OR REPLACE INTO album_mb VALUES(?,?,?)", (aid, json.dumps(data, ensure_ascii=False), time.time()))
+    _bump_version()
+    return {"ok": True, "cover": got_cover, "titles": len(data.get("tracks") or {}), "year": data.get("year")}
+
+
+@app.delete("/api/album/{aid}/mb")
+def mb_undo(aid: str):
+    with db.writing() as w:
+        w.execute("DELETE FROM album_mb WHERE album_id=?", (aid,))
+    f = config.DATA_DIR / "covers" / "mb" / f"{aid}.jpg"
+    if f.exists():
+        f.unlink()
+    _bump_version()
+    return {"ok": True}
+
+
 @app.get("/api/lyrics")
 def get_lyrics(artist: str, title: str, album: str = "", duration: float = 0, track: int | None = None):
     path = None
@@ -170,10 +272,15 @@ def album(aid: str):
     rows = con.execute(
         "SELECT * FROM tracks WHERE album_id=? ORDER BY format, COALESCE(disc,1), COALESCE(track,999), path",
         (aid,)).fetchall()
+    ov = _mb_over(aid).get(aid) or {}
     sources: dict[str, list] = {}
     for r in rows:
-        sources.setdefault(r["format"], []).append(_track_out(r))
-    out = _album_out(a)
+        t = _track_out(r)
+        fix = (ov.get("tracks") or {}).get(str(r["id"]))
+        if fix:
+            t.update({k: v for k, v in fix.items() if v})
+        sources.setdefault(r["format"], []).append(t)
+    out = _album_out(a, ov)
     out.update(genre=a["genre"], duration=a["duration"], sources=sources,
                discs=len({(t["disc"] or 1) for t in rows if t["format"] == (out["formats"] or ["FLAC"])[0]}))
     return out
@@ -240,7 +347,9 @@ def cover(aid: str, s: int = 300):
     a = con.execute("SELECT cover_path, cover_track FROM albums WHERE id=?", (aid,)).fetchone()
     if not a:
         raise HTTPException(404)
-    src = a["cover_path"]
+    ov = _mb_over(aid).get(aid) or {}
+    mb_cover = config.DATA_DIR / "covers" / "mb" / f"{aid}.jpg"
+    src = str(mb_cover) if ov.get("cover") and mb_cover.exists() else a["cover_path"]
     if not src and a["cover_track"]:
         t = con.execute("SELECT path FROM tracks WHERE id=?", (a["cover_track"],)).fetchone()
         src = t["path"] if t else None
@@ -251,7 +360,7 @@ def cover(aid: str, s: int = 300):
     headers = {"Cache-Control": "public, max-age=604800"}
     if cached.exists():
         return FileResponse(cached, media_type="image/jpeg", headers=headers)
-    data = open(src, "rb").read() if a["cover_path"] else _embedded_picture(src)
+    data = open(src, "rb").read() if (a["cover_path"] or src == str(mb_cover)) else _embedded_picture(src)
     if not data:
         raise HTTPException(404, "kein Cover")
     from PIL import Image

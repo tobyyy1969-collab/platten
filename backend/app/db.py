@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS album_kinds(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
 -- MusicBrainz/Wikipedia/ListenBrainz-Antworten (nur App-Datenbank, nie in die Dateien)
 CREATE TABLE IF NOT EXISTS mb_cache(key TEXT PRIMARY KEY, data TEXT, fetched REAL);
 
+-- Von MusicBrainz übernommene Album-Daten (Cover, Jahr, Liedtitel). Nur App-Datenbank.
+CREATE TABLE IF NOT EXISTS album_mb(album_id TEXT PRIMARY KEY, data TEXT NOT NULL, applied REAL);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,

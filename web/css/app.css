@@ -333,3 +333,9 @@ a.disco-row:hover { background: var(--seg); }
 .st.miss { background: #F1EFEA; color: var(--muted); }
 .mb-info p { margin: 0 0 4px; }
 @media (max-width: 820px) { .disco-row { grid-template-columns: 44px minmax(0, 1fr); } .disco-row .s { grid-column: 2; } }
+
+.mb-take { margin-top: 8px; align-self: flex-start; font-size: 13px; padding: 7px 12px; }
+.mb-applied { font-size: 13px; color: var(--text-2); }
+.mb-prev { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 14px; align-items: center; margin-bottom: 12px; }
+.mb-prev img, .mb-nocover { width: 120px; height: 120px; object-fit: cover; border-radius: 6px; background: var(--seg); display: grid; place-items: center; font-size: 12px; text-align: center; }
+.mb-tracks { max-height: 240px; overflow: auto; font-size: 13.5px; line-height: 1.7; margin-bottom: 10px; }

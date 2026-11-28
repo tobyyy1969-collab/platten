@@ -638,8 +638,54 @@ async function albumMb(a) {
   if (!now) return;
   if (!d.found) { now.innerHTML = ''; return; }
   const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? new Date(d.date + 'T12:00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' }) : (d.date || '').slice(0, 4);
+  const local = !a.id.includes(':');
+  const applied = local && a.mb;
   now.innerHTML = [date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
-    `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`].filter(Boolean).join('');
+    `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`,
+    local ? (applied
+      ? `<p class="mb-applied">Cover und Titel sind von MusicBrainz übernommen. <button class="link" data-mb-undo>Rückgängig</button></p>`
+      : `<button class="btn mb-take" data-mb-take>Cover und Titel von MusicBrainz übernehmen …</button>`) : ''].filter(Boolean).join('');
+  now.querySelector('[data-mb-take]')?.addEventListener('click', () => mbDialog(a));
+  now.querySelector('[data-mb-undo]')?.addEventListener('click', async () => {
+    await api.mbUndo(a.id).catch(() => null);
+    toast('Die Daten von MusicBrainz sind wieder entfernt.');
+    await reloadAfterMb();
+  });
+}
+
+async function reloadAfterMb() {
+  await loadLibrary().catch(() => null);
+  memory.clear();
+  route();
+}
+
+/** Vorschau: was von MusicBrainz übernommen würde. Nur in die App-Datenbank, die Dateien bleiben unverändert. */
+async function mbDialog(a) {
+  const el = sheet('Von MusicBrainz übernehmen', '<p class="muted">Die passende Veröffentlichung wird gesucht …</p>');
+  const p = await api.mbPreview(a.id).catch(() => ({ found: false, error: 'MusicBrainz ist gerade nicht erreichbar.' }));
+  if (!document.body.contains(el)) return;
+  const body = el.querySelector('.sheet-body');
+  if (!p.found) { body.innerHTML = `<p>${esc(p.error || 'Dieses Album wurde bei MusicBrainz nicht gefunden.')}</p>`; return; }
+  const changed = p.tracks.filter((t) => t.old !== t.new);
+  body.innerHTML = `<div class="mb-prev">
+      <img src="${esc(p.cover_url)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mb-nocover muted',textContent:'Kein Cover bei MusicBrainz'}))">
+      <div class="stack" style="gap:4px;min-width:0">
+        <b>${esc(a.title)}</b>
+        <span class="muted">${[p.year, p.label].filter(Boolean).map(esc).join(' · ')}</span>
+        <span class="muted">${p.count_match ? `${p.count_mb} Titel, passt zu deinen ${p.count_local} Dateien` : `Achtung: MusicBrainz hat ${p.count_mb} Titel, du hast ${p.count_local} Dateien. Die Titel werden der Reihe nach zugeordnet.`}</span>
+      </div></div>
+    ${changed.length ? `<div class="mb-tracks">${changed.map((t) => `<div><span class="muted">${esc(t.old)}</span> → <b>${esc(t.new)}</b></div>`).join('')}</div>` : '<p class="muted">Die Liedtitel stimmen schon.</p>'}
+    <p class="muted" style="font-size:13px">Das wird nur in BulldogBeats gespeichert. Deine Musikdateien bleiben unverändert, und du kannst es jederzeit rückgängig machen.</p>
+    <button class="sheet-item" data-yes><b>Übernehmen</b></button><button class="sheet-item" data-close-sheet><b>Abbrechen</b></button>`;
+  body.querySelector('[data-yes]').onclick = async (e) => {
+    e.currentTarget.querySelector('b').textContent = 'Wird übernommen …';
+    try {
+      const r = await api.mbApply(a.id);
+      closeSheet();
+      toast(`Übernommen: ${[r.cover ? 'Cover' : '', r.titles ? `${r.titles} Liedtitel` : '', r.year ? `Jahr ${r.year}` : ''].filter(Boolean).join(', ') || 'nichts Neues'}.`);
+      await reloadAfterMb();
+    } catch (err) { closeSheet(); toast('Das hat nicht geklappt: ' + err.message); }
+  };
 }
 
 /** Interpretenseite ergänzen: Foto und die Alben bei Spotify, die nicht in der Sammlung sind. */
