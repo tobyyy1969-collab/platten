@@ -16,7 +16,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, lyrics, scanner
+from . import config, db, lyrics, musicbrainz, scanner
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -125,6 +125,19 @@ def set_kind(aid: str, kind: str = ""):
         else:
             w.execute("DELETE FROM album_kinds WHERE id=?", (aid,))
     return {"id": aid, "kind": kind if kind in KINDS else None}
+
+
+@app.get("/api/info/artist")
+def info_artist(name: str):
+    """Biografie, ähnliche Interpreten und Diskografie (MusicBrainz, Wikipedia, ListenBrainz)."""
+    titles = [r[0] for r in db.connect().execute("SELECT title FROM albums WHERE artist=?", (name,))]
+    return musicbrainz.artist(name, titles)
+
+
+@app.get("/api/info/album")
+def info_album(artist: str, title: str):
+    """Erstveröffentlichung und Label eines Albums laut MusicBrainz."""
+    return musicbrainz.album(artist, title)
 
 
 @app.get("/api/lyrics")

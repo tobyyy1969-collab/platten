@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- Von Jürgen gesetzte Art eines Albums (solo, sampler, soundtrack); gilt auch für Spotify-Alben (sp:…).
 CREATE TABLE IF NOT EXISTS album_kinds(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
 
+-- MusicBrainz/Wikipedia/ListenBrainz-Antworten (nur App-Datenbank, nie in die Dateien)
+CREATE TABLE IF NOT EXISTS mb_cache(key TEXT PRIMARY KEY, data TEXT, fetched REAL);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,

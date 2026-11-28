@@ -428,9 +428,10 @@ async function viewAlbum(r) {
           ${['FLAC', 'MP3'].filter((f) => a.sources[f] || lib.local.some((x) => x.formats.includes(f))).map((f) => a.sources[f] ? `<span>als ${f} auf dem Server (${esc(sourceLabel(f, a.sources[f]))})</span>` : `<span class="muted">nicht als ${f}</span>`).join('')}
           ${spotifyLine()}
         </div>
-        <div class="box about"><h3>Über das Album</h3>${a.label ? `<p>Label: ${esc(a.label)}</p>` : ''}${wikiLinks(wikiQ + ' Album', wikiQ + ' album')}</div>
+        <div class="box about"><h3>Über das Album</h3>${a.label ? `<p>Label: ${esc(a.label)}</p>` : ''}<div class="mb-info" id="album-mb"></div>${wikiLinks(wikiQ + ' Album', wikiQ + ' album')}</div>
       </aside>
     </div>`;
+    albumMb(a);
     $$('[data-src]', content).forEach((b) => b.addEventListener('click', () => {
       src = b.dataset.src; prefs.source[a.id] = src; store.set('source', prefs.source); render();
     }));
@@ -486,6 +487,7 @@ async function viewArtist(r) {
       <div class="stack" style="gap:12px;min-width:0">
         <span class="kicker">Interpret</span>
         <h1 class="artist-name">${esc(d.name)}</h1>
+        <span class="muted artist-meta" id="artist-meta"></span>
         <span class="muted">${all.length} ${all.length === 1 ? 'Album' : 'Alben'} in deiner Sammlung${d.appearances.length ? ` · auf ${d.appearances.length} weiteren Alben vertreten` : ''}</span>
         <div class="row" style="margin-top:4px">
           <button class="btn primary" data-act="all"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>Alles abspielen</button>
@@ -495,13 +497,18 @@ async function viewArtist(r) {
         </div>
       </div>
     </div>
+    <div id="artist-bio"></div>
     <section class="stack" style="gap:14px"><h2 class="section">Alben</h2>
       ${all.length ? `<div class="grid">${all.map((a) => albumTile(a, a.year || '')).join('')}</div>` : '<p class="muted">Keine Alben in deiner Sammlung.</p>'}</section>
     ${d.appearances.length ? `<section class="stack" style="gap:14px"><h2 class="section">Auf Samplern und anderen Alben</h2>
       <div class="grid">${d.appearances.map((a) => albumTile(lib.byId.get(a.id) || a)).join('')}</div></section>` : ''}
     <div id="artist-spotify"></div>
+    <div id="artist-disco"></div>
+    <div id="artist-similar"></div>
   </div>`;
+  artistPage = { key: r.key, own: all, sp: null, info: null, spPhoto: false, discoAll: false };
   if (spotify.isConnected()) artistFromSpotify(d.name, all, r.key);
+  artistInfo(d.name, r.key);
   const collect = async () => {
     const out = [];
     for (const a of all) {
@@ -523,6 +530,118 @@ function artistHero(name, src) {
   return `<div class="cover artist-photo" style="background:${bg};color:${fg}">${esc(initials(name))}${src ? heroImgs(src) : ''}</div>`;
 }
 
+// ---------------------------------------------------------------- MusicBrainz, Wikipedia, ListenBrainz
+
+let artistPage = { key: '' };
+const nTitle = (t) => spotify.norm(t);
+const sameTitle = (a, b) => { const x = nTitle(a), y = nTitle(b); return !!x && (x === y || x.startsWith(y + ' ') || y.startsWith(x + ' ')); };
+
+/** Biografie, Eckdaten, ähnliche Interpreten und Diskografie nachladen (kann beim ersten Mal einige Sekunden dauern). */
+async function artistInfo(name, key) {
+  const box = $('#artist-bio');
+  if (box) box.innerHTML = '<p class="muted" style="margin:0">Biografie und Diskografie werden bei MusicBrainz und Wikipedia nachgeschlagen …</p>';
+  const info = await api.artistInfo(name).catch(() => ({ found: false, error: 'MusicBrainz ist gerade nicht erreichbar.' }));
+  if (current.key !== key) return;
+  artistPage.info = info;
+  if (!info.found) {
+    if (box) box.innerHTML = info.error ? `<p class="muted" style="margin:0">${esc(info.error)}</p>` : '';
+    return;
+  }
+  const y = (s) => (s || '').slice(0, 4);
+  const life = info.type === 'Person'
+    ? [info.begin && `geboren ${y(info.begin)}`, info.end && `gestorben ${y(info.end)}`]
+    : [info.begin && (info.end ? `${y(info.begin)}–${y(info.end)}` : `gegründet ${y(info.begin)}`)];
+  const meta = [{ Group: 'Band', Person: 'Musiker', Orchestra: 'Orchester', Choir: 'Chor' }[info.type], info.area, ...life, ...(info.genres || []).slice(0, 3)].filter(Boolean);
+  const metaEl = $('#artist-meta');
+  if (metaEl) metaEl.textContent = meta.join(' · ');
+  const photo = content.querySelector('.artist-photo');
+  if (photo && !artistPage.spPhoto && info.bio?.image) {
+    photo.querySelectorAll('img').forEach((i) => i.remove());
+    photo.insertAdjacentHTML('beforeend', heroImgs(info.bio.image));
+  }
+  if (box) {
+    const b = info.bio;
+    box.outerHTML = b ? `<section class="box bio"><h3>Biografie</h3>
+      <div class="bio-text">${b.text.split(/\n+/).filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join('')}</div>
+      <div class="row" style="justify-content:space-between;gap:12px">
+        <button class="link" data-more hidden>Weiterlesen</button>
+        <a class="muted" style="font-size:12.5px" href="${esc(b.url)}" target="_blank" rel="noopener">Quelle: Wikipedia ${b.lang === 'de' ? 'Deutsch' : 'Englisch (keinen deutschen Artikel gefunden)'} ↗</a>
+      </div></section>` : '';
+    const t = content.querySelector('.bio-text');
+    const more = content.querySelector('[data-more]');
+    if (t && more && t.scrollHeight > t.clientHeight + 4) {
+      more.hidden = false;
+      more.onclick = () => { t.classList.toggle('open'); more.textContent = t.classList.contains('open') ? 'Weniger' : 'Weiterlesen'; };
+    }
+  }
+  const sim = $('#artist-similar');
+  if (sim && info.similar?.length) {
+    const own = new Set(lib.albums.map((a) => spotify.norm(a.artist)));
+    sim.outerHTML = `<section class="stack" style="gap:14px"><h2 class="section">Ähnliche Interpreten</h2>
+      <div class="similar">${info.similar.map((s) => `<a class="chip${own.has(spotify.norm(s.name)) ? ' own' : ''}" href="#/interpret/${encodeURIComponent(s.name)}">${esc(s.name)}</a>`).join('')}</div>
+      <p class="muted" style="font-size:12.5px;margin:0">Fett: in deiner Sammlung. Quelle: ListenBrainz.</p></section>`;
+  }
+  renderDisco();
+}
+
+/** Lückenanzeige: alle Alben laut MusicBrainz, jeweils mit „hast du“, „bei Spotify“ oder „fehlt“. */
+function renderDisco() {
+  const el = $('#artist-disco');
+  const info = artistPage.info;
+  if (!el || !info?.found || !info.discography?.length || current.key !== artistPage.key) return;
+  const list = info.discography.filter((g) => artistPage.discoAll || g.kind === 'studio');
+  const spKnown = Array.isArray(artistPage.sp);
+  let nOwn = 0, nSp = 0, nMiss = 0;
+  const rows = list.map((g) => {
+    const own = artistPage.own.find((a) => sameTitle(a.title, g.title));
+    const sp = !own && spKnown ? artistPage.sp.find((a) => sameTitle(a.title, g.title)) : null;
+    let status, href = '';
+    if (own) {
+      nOwn++;
+      const local = own.formats.filter((f) => f !== 'Spotify');
+      status = `<span class="st own">${local.length ? 'hast du' : 'in deiner Spotify-Bibliothek'}</span>${badges(own.formats)}`;
+      href = `#/album/${encodeURIComponent(own.id)}`;
+    } else if (sp) {
+      nSp++;
+      status = '<span class="st sp">nur bei Spotify</span>';
+      href = `#/album/${encodeURIComponent(sp.id)}`;
+    } else {
+      nMiss++;
+      status = `<span class="st miss">${spKnown ? 'fehlt überall' : 'nicht in deiner Sammlung'}</span>`;
+    }
+    const inner = `<span class="y">${g.year || '–'}</span><span class="t">${esc(g.title)}${g.kind !== 'studio' ? `<span class="k">${esc(g.kind)}</span>` : ''}</span><span class="s">${status}</span>`;
+    return href ? `<a class="disco-row" href="${href}">${inner}</a>` : `<div class="disco-row miss">${inner}</div>`;
+  }).join('');
+  const what = artistPage.discoAll ? 'Alben' : 'Studioalben';
+  const sum = [`${nOwn} hast du`, spKnown ? `${nSp} nur bei Spotify` : '', `${nMiss} ${spKnown ? 'fehlen überall' : 'fehlen in deiner Sammlung'}`].filter(Boolean).join(', ');
+  el.innerHTML = `<section class="stack" style="gap:12px"><div class="row" style="justify-content:space-between;align-items:baseline;gap:12px">
+      <h2 class="section">Diskografie</h2>
+      <button class="link" data-disco-all>${artistPage.discoAll ? 'Nur Studioalben' : 'Auch Live-Alben und Zusammenstellungen'}</button></div>
+    <p class="muted" style="margin:0">${list.length} ${what} laut MusicBrainz: ${sum}.</p>
+    <div class="disco">${rows}</div></section>`;
+  el.querySelector('[data-disco-all]').onclick = () => { artistPage.discoAll = !artistPage.discoAll; renderDisco(); };
+}
+
+/** Albumseite: Erstveröffentlichung und Label laut MusicBrainz. */
+const albumMbCache = new Map();
+async function albumMb(a) {
+  const el = $('#album-mb');
+  if (!el) return;
+  const k = `${a.artist}|${a.title}`;
+  let d = albumMbCache.get(k);
+  if (!d) {
+    el.innerHTML = '<p class="muted">MusicBrainz wird gefragt …</p>';
+    d = await api.albumInfo(a.artist, a.title).catch(() => ({ found: false }));
+    albumMbCache.set(k, d);
+  }
+  const now = $('#album-mb');
+  if (!now) return;
+  if (!d.found) { now.innerHTML = ''; return; }
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? new Date(d.date + 'T12:00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' }) : (d.date || '').slice(0, 4);
+  now.innerHTML = [date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
+    `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`].filter(Boolean).join('');
+}
+
 /** Interpretenseite ergänzen: Foto und die Alben bei Spotify, die nicht in der Sammlung sind. */
 async function artistFromSpotify(name, shown, key) {
   try {
@@ -532,9 +651,12 @@ async function artistFromSpotify(name, shown, key) {
     if (photo && ar.image) {
       photo.querySelectorAll('img').forEach((i) => i.remove());
       photo.insertAdjacentHTML('beforeend', heroImgs(ar.image));
+      artistPage.spPhoto = true;
     }
     const albums = await spotify.artistAlbums(ar.id);
     if (current.key !== key) return;
+    artistPage.sp = albums;
+    renderDisco();
     const seen = new Set(shown.map(keyOf));
     const missing = [];
     for (const a of albums) {
