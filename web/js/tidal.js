@@ -59,10 +59,11 @@ export async function login() {
   ls.set(K.verifier, verifier);
   ls.set(K.state, state);
   ls.set(K.back, location.hash || '#/alben');
-  const q = new URLSearchParams({
+  // Leerzeichen als %20, nicht als „+“: Tidals Anmeldeseite liest „+“ sonst als Teil des Scope-Namens (Fehler 11102).
+  const q = Object.entries({
     response_type: 'code', client_id: clientId, redirect_uri: redirectUri(), scope: SCOPES,
     code_challenge_method: 'S256', code_challenge: challenge, state,
-  });
+  }).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   location.href = `${LOGIN}?${q}`;
 }
 
