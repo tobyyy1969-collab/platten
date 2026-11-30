@@ -1077,7 +1077,7 @@ async function loadPlaylists(force = false) {
 
 let tdPlaylistCache = null;
 async function tidalPlaylistsSection(force) {
-  if (!tidal.isConnected()) return '';
+  if (!tidal.isConnected()) return tidal.configured() ? `<section class="stack" style="gap:14px"><h2 class="section">Tidal</h2>${tidalPrompt('Tidal-Playlists')}</section>` : '';
   if (!tdPlaylistCache || force) tdPlaylistCache = tidal.playlists().catch((e) => { tdPlaylistCache = null; return { error: e.message }; });
   const list = await tdPlaylistCache;
   const tile = (p) => `<a class="tile" href="#/tidalliste/${encodeURIComponent(p.id)}">${coverHtml({ id: 'tdpl:' + p.id, title: p.name, artist: 'Tidal' }, 300, { noImage: true })}
@@ -1088,8 +1088,7 @@ async function tidalPlaylistsSection(force) {
 
 async function viewPlaylists(r) {
   if (!spotify.isConnected()) {
-    content.innerHTML = `<h1 class="page">Playlists</h1>${tidal.isConnected() ? '<p class="muted">Lädt …</p>' : connectPrompt('Playlists')}`;
-    if (!tidal.isConnected()) return;
+    content.innerHTML = `<h1 class="page">Playlists</h1><p class="muted">Lädt …</p>`;
     const td = await tidalPlaylistsSection(r.params.has('neu'));
     if (current.key === r.key) content.innerHTML = `<div class="stack" style="gap:24px"><h1 class="page">Playlists</h1>${connectPrompt('Spotify-Playlists')}${td}</div>`;
     return;
