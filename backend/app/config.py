@@ -24,6 +24,9 @@ RESCAN_HOURS = float(os.environ.get("RESCAN_HOURS", "6"))
 # Spotify (Stufe 2): öffentliche Client-ID der Spotify-Developer-App.
 SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
 
+# Tidal: öffentliche Client-ID der Tidal-Developer-App (Anmeldung per PKCE im Browser).
+TIDAL_CLIENT_ID = os.environ.get("TIDAL_CLIENT_ID", "")
+
 AUDIO_EXT = {".flac": "FLAC", ".mp3": "MP3"}
 IMAGE_NAMES = ("cover", "folder", "front", "album", "albumart", "albumartlarge")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")

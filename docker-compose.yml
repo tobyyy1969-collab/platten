@@ -11,6 +11,7 @@ services:
       MUSIC_DIRS: /music/flac,/music/mp3
       RESCAN_HOURS: ${RESCAN_HOURS:-6}
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
     volumes:
       # Musik vorerst nur lesend. Für die Tag-Bearbeitung (später) wird ":ro" entfernt.
       - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:ro

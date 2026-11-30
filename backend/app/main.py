@@ -102,7 +102,7 @@ def status():
     }
     return {"scan": scanner.state, "tracks": counts, "albums": albums_by_format,
             "version": _version(), "music_dirs": [str(d) for d in config.MUSIC_DIRS],
-            "spotify_client_id": config.SPOTIFY_CLIENT_ID}
+            "spotify_client_id": config.SPOTIFY_CLIENT_ID, "tidal_client_id": config.TIDAL_CLIENT_ID}
 
 
 @app.post("/api/scan")
@@ -433,6 +433,7 @@ def service_worker():
 
 
 @app.get("/callback")
+@app.get("/tidal-callback")
 def spotify_callback():
     return FileResponse(config.WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
