@@ -90,6 +90,9 @@ export const api = {
   mbUndo: (id) => fetch(`/api/album/${encodeURIComponent(id)}/mb`, { method: 'DELETE' }).then((r) => r.json()),
   albumInfo: (artist, title) => get(`/api/info/album?${new URLSearchParams({ artist, title })}`),
   setKind: (id, kind) => fetch(`/api/kinds/${encodeURIComponent(id)}?kind=${encodeURIComponent(kind || '')}`, { method: 'PUT' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+  albumTags: (id) => get(`/api/album/${encodeURIComponent(id)}/tags`),
+  writeTags: (tracks) => fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tracks }) })
+    .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   lyrics: (p) => get(`/api/lyrics?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== '' && v != null))}`),
   lyricsDe: (artist, title) => get(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),
 };

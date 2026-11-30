@@ -1,0 +1,74 @@
+"""Tags direkt in die Musikdateien schreiben (FLAC und MP3).
+
+Nur Felder, die im Änderungswunsch vorkommen, werden angefasst. Ein leerer Wert
+entfernt das Feld. Bilder, Liedtexte und alle übrigen Tags bleiben unverändert.
+"""
+from __future__ import annotations
+
+from mutagen.flac import FLAC
+from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCMP, TCON, TDOR, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK
+
+FIELDS = ("title", "artist", "albumartist", "album", "year", "genre", "track", "disc", "compilation")
+
+_VORBIS = {
+    "title": ("title",), "artist": ("artist",), "album": ("album",), "genre": ("genre",),
+    "albumartist": ("albumartist", "album artist", "album_artist"),
+    "track": ("tracknumber",), "disc": ("discnumber",), "compilation": ("compilation",),
+}
+_ID3 = {"title": TIT2, "artist": TPE1, "albumartist": TPE2, "album": TALB, "genre": TCON,
+        "track": TRCK, "disc": TPOS, "compilation": TCMP}
+
+
+def _val(field: str, v) -> str | None:
+    if v is None:
+        return None
+    if field == "compilation":
+        return "1" if v in (True, 1, "1", "true") else None
+    s = str(v).strip()
+    return s or None
+
+
+def write(path: str, fmt: str, changes: dict) -> None:
+    changes = {k: _val(k, v) for k, v in changes.items() if k in FIELDS}
+    if not changes:
+        return
+    if fmt == "FLAC":
+        f = FLAC(path)
+        if f.tags is None:
+            f.add_tags()
+        t = f.tags
+        for field, v in changes.items():
+            if field == "year":
+                # Gelesen wird zuerst das Originaldatum: das muss mitziehen.
+                keys = ["date"] + [k for k in ("originaldate", "originalyear", "year") if k in t]
+            else:
+                keys = list(_VORBIS[field])
+            for k in keys[1:] if v else keys:
+                if k in t:
+                    del t[k]
+            if v:
+                t[keys[0]] = [v]
+                for k in keys[1:]:
+                    if field == "year":
+                        t[k] = [v]
+        f.save()
+        return
+    try:
+        t = ID3(path)
+    except ID3NoHeaderError:
+        t = ID3()
+    for field, v in changes.items():
+        if field == "year":
+            ids = ["TDRC"] + [i for i in ("TDOR", "TORY", "TYER") if i in t]
+            for i in ids:
+                t.delall(i)
+            if v:
+                t.add(TDRC(encoding=3, text=[v]))
+                if "TDOR" in ids:
+                    t.add(TDOR(encoding=3, text=[v]))
+            continue
+        cls = _ID3[field]
+        t.delall(cls.__name__)
+        if v:
+            t.add(cls(encoding=3, text=[v]))
+    t.save(path)

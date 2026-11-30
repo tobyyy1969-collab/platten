@@ -13,9 +13,9 @@ services:
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
       TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
     volumes:
-      # Musik vorerst nur lesend. Für die Tag-Bearbeitung (später) wird ":ro" entfernt.
-      - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:ro
-      - ${MP3_DIR:-./ohne-mp3}:/music/mp3:ro
+      # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
+      - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}
+      - ${MP3_DIR:-./ohne-mp3}:/music/mp3:${MUSIC_MODE:-ro}
       - ./data:/data
 
   # Optional: https://<server>.<tailnet>.ts.net auch direkt im Heimnetz (siehe README).

@@ -160,7 +160,7 @@ async function route() {
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist };
+  const views = { alben: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -430,6 +430,7 @@ async function viewAlbum(r) {
           <button class="btn" data-act="next">Als Nächstes</button>
           <button class="btn" data-act="queue">Zur Warteschlange</button>
           ${canPlaylist ? '<button class="btn" data-act="playlist">Zur Playlist</button>' : ''}
+          ${a.sources.FLAC || a.sources.MP3 ? `<a class="btn" href="#/tags/${encodeURIComponent(a.id)}">Tags bearbeiten</a>` : ''}
         </div>
         <div class="tracks">${rows}</div>
       </div>
@@ -783,6 +784,116 @@ const tdButtons = (kind, id) => `<div class="row" style="margin-top:6px">
   ${mobile() ? '' : `<a class="btn" href="${esc(tidal.appUrl(kind, id))}">In der Tidal-App am Mac</a>`}</div>
   <p class="muted td-note">Ganze Lieder spielt nur Tidal selbst. „In Tidal abspielen“ öffnet ${mobile() ? 'die Tidal-App' : 'Tidal im Browser'}, dort spielt alles in voller Länge und Qualität.</p>`;
 const tdTrackLink = (t, i, sub) => `<a class="track" href="${esc(tidal.listenUrl('track', t.id))}" target="_blank" rel="noopener"><span class="n">${t.n || i + 1}</span><span class="tt">${esc(t.title)}${sub ? `<span class="ta">${esc(sub)}</span>` : ''}</span><span></span><span class="d">${fmtTime(t.duration)}</span></a>`;
+
+// ---------------------------------------------------------------- Tags bearbeiten (schreibt in die Dateien)
+
+const TAG_COMMON = [['album', 'Album'], ['albumartist', 'Album-Interpret'], ['year', 'Jahr'], ['genre', 'Genre']];
+
+async function viewTags(r) {
+  const id = r.arg;
+  content.innerHTML = '<p class="muted">Tags werden gelesen …</p>';
+  let d;
+  try { d = await api.albumTags(id); } catch {
+    content.innerHTML = '<p class="muted">Dieses Album gibt es so nicht mehr, vielleicht heißt es nach einer Änderung anders. <a class="link" href="#/alben">Zu den Alben</a></p>';
+    return;
+  }
+  const tr = d.tracks;
+  const same = (k) => { const v = new Set(tr.map((t) => t[k] ?? '')); return v.size === 1 ? [...v][0] : null; };
+  const common = Object.fromEntries([...TAG_COMMON.map(([k]) => [k, same(k)]), ['compilation', same('compilation')]]);
+  const multiFormat = new Set(tr.map((t) => t.format)).size > 1;
+  const val = (v) => esc(v ?? '');
+  content.innerHTML = `<div class="stack tag-edit" style="gap:22px">
+    <div class="stack" style="gap:6px">
+      <a class="link" href="#/album/${encodeURIComponent(id)}">‹ Zurück zum Album</a>
+      <h1 class="album-title" style="margin:0">Tags bearbeiten</h1>
+      <p class="muted" style="margin:0">Änderungen werden direkt in die Musikdateien geschrieben, ohne Sicherung. Bilder und Liedtexte in den Dateien bleiben unverändert.</p>
+      ${d.writable ? '' : '<p class="tag-warn">Der Musikordner ist auf dem Server noch schreibgeschützt. Speichern geht erst, wenn er dort freigegeben ist.</p>'}
+    </div>
+    <section class="box stack" style="gap:12px"><h3>Für alle ${tr.length} Titel</h3>
+      <div class="tag-grid">
+        ${TAG_COMMON.map(([k, l]) => `<label><span>${l}</span><input data-common="${k}" value="${val(common[k])}" ${common[k] === null ? 'placeholder="verschieden (leer lassen = nicht ändern)"' : ''} ${k === 'year' ? 'inputmode="numeric"' : ''} autocomplete="off"></label>`).join('')}
+        <label class="check"><input type="checkbox" data-common="compilation" ${common.compilation ? 'checked' : ''} ${common.compilation === null ? 'data-mixed="1"' : ''}><span>Sampler (verschiedene Interpreten)</span></label>
+      </div>
+    </section>
+    <section class="stack" style="gap:10px">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h2 class="section" style="margin:0">Titel</h2>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn" data-tag-num>Nummern 1, 2, 3 … je CD</button>
+          <button class="btn" data-tag-aa>Album-Interpret als Interpret</button>
+        </div></div>
+      <div class="tag-rows">
+        <div class="tag-row head"><span>Nr.</span><span>CD</span><span>Titel</span><span>Interpret</span></div>
+        ${tr.map((t) => `<div class="tag-row" data-tid="${t.id}">
+          <input data-f="track" value="${val(t.track)}" inputmode="numeric" aria-label="Nummer">
+          <input data-f="disc" value="${val(t.disc)}" inputmode="numeric" aria-label="CD">
+          <input data-f="title" value="${val(t.title)}" aria-label="Titel">
+          <input data-f="artist" value="${val(t.artist)}" aria-label="Interpret">
+          <span class="file">${multiFormat ? `<b>${esc(t.format)}</b> · ` : ''}${esc(t.file)}</span>
+        </div>`).join('')}
+      </div>
+    </section>
+    <div class="row tag-save" style="gap:10px;flex-wrap:wrap">
+      <button class="btn primary" data-tag-save ${d.writable ? '' : 'disabled'}>In Dateien speichern</button>
+      <a class="btn" href="#/album/${encodeURIComponent(id)}">Abbrechen</a>
+      <span class="muted" data-tag-count></span>
+    </div>
+  </div>`;
+
+  const changes = () => {
+    const out = {};
+    const put = (tid, k, v) => { (out[tid] ||= {})[k] = v; };
+    for (const [k] of TAG_COMMON) {
+      const v = content.querySelector(`[data-common="${k}"]`).value.trim();
+      if (common[k] === null && !v) continue; // verschieden und nichts eingetragen: so lassen
+      for (const t of tr) if (String(t[k] ?? '') !== v) put(t.id, k, v);
+    }
+    const cb = content.querySelector('[data-common="compilation"]');
+    if (!(cb.dataset.mixed && !cb.dataset.touched)) for (const t of tr) if (!!t.compilation !== cb.checked) put(t.id, 'compilation', cb.checked ? 1 : '');
+    $$('.tag-row[data-tid]', content).forEach((row) => {
+      const t = tr.find((x) => String(x.id) === row.dataset.tid);
+      $$('[data-f]', row).forEach((inp) => { const v = inp.value.trim(); if (String(t[inp.dataset.f] ?? '') !== v) put(t.id, inp.dataset.f, v); });
+    });
+    return out;
+  };
+  const count = () => {
+    const n = Object.keys(changes()).length;
+    content.querySelector('[data-tag-count]').textContent = n ? `${n} ${n === 1 ? 'Datei wird' : 'Dateien werden'} geändert` : 'Noch nichts geändert';
+  };
+  const root = content.querySelector('.tag-edit');
+  root.addEventListener('input', count);
+  root.querySelector('[data-common="compilation"]').addEventListener('change', (e) => { e.target.dataset.touched = '1'; count(); });
+  root.querySelector('[data-tag-num]').onclick = () => {
+    const per = {};
+    $$('.tag-row[data-tid]', root).forEach((row) => {
+      const disc = row.querySelector('[data-f="disc"]').value.trim() || '1';
+      per[disc] = (per[disc] || 0) + 1;
+      row.querySelector('[data-f="track"]').value = per[disc];
+    });
+    count();
+  };
+  root.querySelector('[data-tag-aa]').onclick = () => {
+    const aa = root.querySelector('[data-common="albumartist"]').value.trim();
+    if (!aa) return toast('Erst oben einen Album-Interpreten eintragen.');
+    $$('[data-f="artist"]', root).forEach((i) => { i.value = aa; });
+    count();
+  };
+  count();
+  root.querySelector('[data-tag-save]').onclick = async (e) => {
+    const c = changes();
+    if (!Object.keys(c).length) return toast('Es gibt noch nichts zu speichern.');
+    e.target.disabled = true; e.target.textContent = 'Wird gespeichert …';
+    try {
+      const res = await api.writeTags(c);
+      lib.version = null;
+      await loadLibrary();
+      toast(res.errors.length ? `${res.written} Dateien gespeichert, ${res.errors.length} nicht: ${res.errors[0]}` : `${res.written} ${res.written === 1 ? 'Datei' : 'Dateien'} gespeichert.`);
+      location.hash = '#/album/' + encodeURIComponent(res.album_id || id);
+    } catch (err) {
+      toast('Speichern ging nicht: ' + err.message);
+      e.target.disabled = false; e.target.textContent = 'In Dateien speichern';
+    }
+  };
+}
 
 async function viewTidalAlbum(r) {
   if (!tidal.isConnected()) { content.innerHTML = `<h1 class="page">Tidal</h1>${tidalPrompt('Alben von Tidal')}`; return; }

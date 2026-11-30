@@ -184,6 +184,21 @@ UPSERT = (f"INSERT INTO tracks({','.join(COLS)}) VALUES({','.join('?' * len(COLS
           ",".join(f"{c}=excluded.{c}" for c in COLS if c not in ("path", "added")))
 
 
+def reread(paths: list[str]) -> None:
+    """Einzelne Dateien nach dem Bearbeiten neu einlesen und Alben neu bilden."""
+    batch = []
+    for path in paths:
+        st = os.stat(path)
+        fmt = config.AUDIO_EXT.get(os.path.splitext(path)[1].lower())
+        tags = _fallbacks(read_file(path, fmt), path)
+        row = dict(tags, path=path, dir=os.path.dirname(path), mtime=st.st_mtime, size=st.st_size, format=fmt, added=st.st_mtime)
+        batch.append([row.get(c) for c in COLS])
+    with _lock:
+        with db.writing() as w:
+            w.executemany(UPSERT, batch)
+        rebuild()
+
+
 def scan(full: bool = False) -> None:
     with _lock:
         if state["running"]:

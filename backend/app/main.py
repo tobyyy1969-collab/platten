@@ -17,7 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, lyrics, musicbrainz, scanner
+from . import config, db, lyrics, musicbrainz, scanner, tagwrite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -234,6 +234,65 @@ def mb_apply(aid: str, cover: bool = True, titles: bool = True, year: bool = Tru
         w.execute("INSERT OR REPLACE INTO album_mb VALUES(?,?,?)", (aid, json.dumps(data, ensure_ascii=False), time.time()))
     _bump_version()
     return {"ok": True, "cover": got_cover, "titles": len(data.get("tracks") or {}), "year": data.get("year")}
+
+
+@app.get("/api/album/{aid}/tags")
+def album_tags(aid: str):
+    """Die Tags so, wie sie in den Dateien stehen (ohne Übernahmen von MusicBrainz)."""
+    rows = db.connect().execute(
+        "SELECT * FROM tracks WHERE album_id=? ORDER BY format, COALESCE(disc,1), COALESCE(track,999), path", (aid,)).fetchall()
+    if not rows:
+        raise HTTPException(404, "Album nicht gefunden")
+    return {"writable": _writable(rows[0]["path"]), "tracks": [
+        {k: r[k] for k in ("id", "format", "title", "artist", "albumartist", "album", "year", "genre", "track", "disc", "compilation")}
+        | {"file": os.path.basename(r["path"])} for r in rows]}
+
+
+def _writable(path: str) -> bool:
+    return os.access(path, os.W_OK) and os.access(os.path.dirname(path), os.W_OK)
+
+
+@app.post("/api/tags")
+async def tags_write(request: Request):
+    """Tags direkt in die Musikdateien schreiben. Body: {"tracks": {"<id>": {"title": …, …}}}"""
+    body = await request.json()
+    wanted = {int(k): v for k, v in (body.get("tracks") or {}).items() if isinstance(v, dict)}
+    if not wanted:
+        raise HTTPException(400, "Keine Änderungen")
+    if scanner.state["running"]:
+        raise HTTPException(409, "Gerade wird die Musik eingelesen. Bitte gleich noch einmal versuchen.")
+    con = db.connect()
+    rows = {r["id"]: r for r in con.execute(
+        f"SELECT id, path, format, album_id FROM tracks WHERE id IN ({','.join('?' * len(wanted))})", list(wanted))}
+    if len(rows) != len(wanted):
+        raise HTTPException(404, "Einige Titel gibt es nicht mehr. Bitte die Seite neu laden.")
+    locked = [os.path.basename(r["path"]) for r in rows.values() if not _writable(r["path"])]
+    if locked:
+        raise HTTPException(403, "Der Musikordner ist nur lesbar. Auf dem Server muss in der .env MUSIC_MODE=rw stehen.")
+    done, errors = [], []
+    for tid, changes in wanted.items():
+        r = rows[tid]
+        try:
+            await anyio.to_thread.run_sync(tagwrite.write, r["path"], r["format"], changes)
+            done.append(r["path"])
+        except Exception as e:  # noqa: BLE001
+            log.warning("Tags schreiben %s: %s", r["path"], e)
+            errors.append(f"{os.path.basename(r['path'])}: {e}")
+    if done:
+        await anyio.to_thread.run_sync(scanner.reread, done)
+        # Titel/Jahr aus MusicBrainz würden die eigenen Änderungen überdecken: nur das Cover behalten
+        old_albums = {r["album_id"] for r in rows.values()}
+        with db.writing() as w:
+            for aid in old_albums:
+                m = w.execute("SELECT data FROM album_mb WHERE album_id=?", (aid,)).fetchone()
+                if m:
+                    d = json.loads(m[0])
+                    d.pop("tracks", None)
+                    d.pop("year", None)
+                    w.execute("UPDATE album_mb SET data=? WHERE album_id=?", (json.dumps(d, ensure_ascii=False), aid))
+        _bump_version()
+    new_id = con.execute("SELECT album_id FROM tracks WHERE id=?", (next(iter(wanted)),)).fetchone()
+    return {"ok": not errors, "written": len(done), "errors": errors, "album_id": new_id[0] if new_id else None}
 
 
 @app.delete("/api/album/{aid}/mb")
