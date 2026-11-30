@@ -3,6 +3,8 @@
 // Regeln im Spotify-Entwicklermodus (Stand 2026): nur HTTPS, Suche höchstens 10 Treffer,
 // keine Sammelabfragen (/albums?ids=), Speichern über /me/library, Playlist-Inhalte über /items.
 
+import { shared } from './lib.js';
+
 const API = 'https://api.spotify.com/v1';
 const AUTH = 'https://accounts.spotify.com';
 const SCOPES = [
@@ -220,7 +222,12 @@ export async function savedAlbums(onProgress) {
   return out;
 }
 
-export async function album(spotifyId) {
+export const album = (spotifyId) => shared('sp:album:' + spotifyId, 30, () => albumLive(spotifyId), { local: false });
+
+/** Album-Suche (für eigene Alben, die nicht in der Spotify-Bibliothek sind), gemerkt. */
+export const findAlbums = (q) => shared('sp:find:' + norm(q), 7, () => search(q, 'album', 10));
+
+async function albumLive(spotifyId) {
   const a = await call(`/albums/${spotifyId}`, { query: { market: 'from_token' } });
   const alb = toAlbum(a);
   alb.genre = (a.genres || [])[0] || '';
@@ -449,15 +456,12 @@ export async function position() {
 // ---------------------------------------------------------------- Interpreten
 /** Interpreten bei Spotify über den Namen finden (genauer Treffer, sonst null). */
 /** Interpret und seine Alben bei Spotify, eine Woche im Browser gemerkt (spart Anfragen; Spotify bremst sonst). */
-export async function artistWithAlbums(name) {
-  const key = 'bb.sp.artist.' + norm(name);
-  const hit = ls.get(key);
-  if (hit && Date.now() - hit.at < 7 * 864e5) return hit;
-  const ar = await artistByName(name);
-  const albums = ar ? await artistAlbums(ar.id) : [];
-  const out = { ar, albums, at: Date.now() };
-  ls.set(key, out);
-  return out;
+export function artistWithAlbums(name) {
+  return shared('sp:artist:' + norm(name), 7, async () => {
+    const ar = await artistByName(name);
+    const albums = ar ? await artistAlbums(ar.id) : [];
+    return { ar, albums, at: Date.now() };
+  });
 }
 
 export async function artistByName(name) {

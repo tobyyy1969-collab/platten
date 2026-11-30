@@ -53,6 +53,22 @@ export function initials(name) {
 
 export const badges = (formats) => `<div class="badges">${(formats || []).map((f) => `<span class="badge ${esc(f)}">${esc(f)}</span>`).join('')}</div>`;
 
+/** Antwort von Spotify/Tidal merken: erst im Browser, dann auf dem Server (für alle Geräte), sonst neu holen. */
+export async function shared(key, days, fetcher, { local = true } = {}) {
+  const lk = 'bb.sc.' + key;
+  if (local) {
+    try { const hit = JSON.parse(localStorage.getItem(lk)); if (hit && Date.now() - hit.at < days * 864e5) return hit.v; } catch { /* egal */ }
+  }
+  try {
+    const r = await fetch(`/api/shared/${encodeURIComponent(key)}?days=${days}`);
+    if (r.ok) { const v = await r.json(); if (local) try { localStorage.setItem(lk, JSON.stringify({ at: Date.now(), v })); } catch { /* voll */ } return v; }
+  } catch { /* Server nicht erreichbar: direkt fragen */ }
+  const v = await fetcher();
+  if (local) try { localStorage.setItem(lk, JSON.stringify({ at: Date.now(), v })); } catch { /* voll */ }
+  fetch(`/api/shared/${encodeURIComponent(key)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(v) }).catch(() => {});
+  return v;
+}
+
 async function get(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${r.status} ${url}`);

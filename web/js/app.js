@@ -131,7 +131,7 @@ function spAlbum(id) {
 /** Ein eigenes Album, das nicht in der Spotify-Bibliothek gespeichert ist, bei Spotify suchen. */
 async function findOnSpotify(a) {
   const q = isVA(a.artist) ? `album:${a.title}` : `album:${a.title} artist:${a.artist}`;
-  const res = await spotify.search(q, 'album', 10).catch(() => null);
+  const res = await spotify.findAlbums(q).catch(() => null);
   const k = keyOf(a);
   const hit = (res?.albums?.items ?? []).filter(Boolean).find((s) => keyOf(spotify.toAlbum(s)) === k);
   return hit ? spotify.toAlbum(hit) : null;
@@ -394,7 +394,7 @@ async function viewAlbum(r) {
     if (td === 'off') return '';
     if (td === 'search') return '<span class="muted">bei Tidal: wird gesucht …</span>';
     if (td === 'missing') return '<span class="muted">nicht bei Tidal gefunden</span>';
-    return `<span>bei Tidal${td.quality ? ` in ${esc(td.quality)}` : ''}</span><a class="link" href="#/tidal/${encodeURIComponent(td.tidalId)}">Mit dem Tidal-Player anhören</a>`;
+    return `<span>bei Tidal${td.quality ? ` in ${esc(td.quality)}` : ''}</span><a class="link" href="#/tidal/${encodeURIComponent(td.tidalId)}">Bei Tidal ansehen und abspielen</a>`;
   };
   const render = () => {
     const tracks = a.sources[src] || [];
@@ -745,7 +745,7 @@ async function artistFromSpotify(name, shown, key) {
   } catch (e) {
     console.warn('Spotify-Interpret', e);
     const el = current.key === key && $('#artist-spotify');
-    if (el) el.innerHTML = `<p class="muted" style="margin:0">Die Alben bei Spotify ließen sich gerade nicht laden: ${esc(e.message)}</p>`;
+    if (el) el.innerHTML = '<p class="muted" style="margin:0;font-size:13px">Die Alben bei Spotify kommen beim nächsten Öffnen der Seite.</p>';
   }
 }
 
@@ -772,14 +772,17 @@ async function artistFromTidal(name, shown, key) {
       <div class="grid">${missing.map((a) => tdTile(a, a.year || '')).join('')}</div></section>`;
   } catch (e) {
     console.warn('Tidal-Interpret', e);
-    if (el()) el().innerHTML = `<p class="muted" style="margin:0">Die Alben bei Tidal ließen sich gerade nicht laden: ${esc(e.message)}</p>`;
+    if (el()) el().innerHTML = '<p class="muted" style="margin:0;font-size:13px">Die Alben bei Tidal kommen beim nächsten Öffnen der Seite.</p>';
   }
 }
 
 // ---------------------------------------------------------------- Tidal: Album und Playlist
 
-const tdEmbed = (kind, id) => `<div class="td-embed"><iframe src="${esc(tidal.embedUrl(kind, id))}" title="Tidal-Player" allow="encrypted-media; autoplay; fullscreen" loading="lazy"></iframe></div>`;
-const tdNote = '<p class="muted td-note">Tidal-Musik läuft über den Tidal-Player hier auf der Seite, nicht über die Leiste unten. Spielt er nur 30 Sekunden, bist du im Browser nicht bei Tidal angemeldet. Dann hilft „In Tidal öffnen“.</p>';
+const tdButtons = (kind, id) => `<div class="row" style="margin-top:6px">
+  <a class="btn primary" href="${esc(tidal.listenUrl(kind, id))}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>In Tidal abspielen</a>
+  ${mobile() ? '' : `<a class="btn" href="${esc(tidal.appUrl(kind, id))}">In der Tidal-App am Mac</a>`}</div>
+  <p class="muted td-note">Ganze Lieder spielt nur Tidal selbst. „In Tidal abspielen“ öffnet ${mobile() ? 'die Tidal-App' : 'Tidal im Browser'}, dort spielt alles in voller Länge und Qualität.</p>`;
+const tdTrackLink = (t, i, sub) => `<a class="track" href="${esc(tidal.listenUrl('track', t.id))}" target="_blank" rel="noopener"><span class="n">${t.n || i + 1}</span><span class="tt">${esc(t.title)}${sub ? `<span class="ta">${esc(sub)}</span>` : ''}</span><span></span><span class="d">${fmtTime(t.duration)}</span></a>`;
 
 async function viewTidalAlbum(r) {
   if (!tidal.isConnected()) { content.innerHTML = `<h1 class="page">Tidal</h1>${tidalPrompt('Alben von Tidal')}`; return; }
@@ -789,29 +792,19 @@ async function viewTidalAlbum(r) {
   const artist = a.artist.split(', ')[0];
   const local = lib.albums.find((x) => !x.id.startsWith('sp:') && spotify.norm(x.artist) === spotify.norm(artist) && nTitle(x.title) === nTitle(a.title));
   const multiDisc = new Set(a.tracks.map((t) => t.disc)).size > 1;
-  content.innerHTML = `<div class="album-layout">
-    <div class="stack" style="gap:28px;min-width:0">
+  content.innerHTML = `<div class="stack" style="gap:28px;min-width:0">
       <div class="album-head">${coverHtml(a, 600)}
         <div class="stack" style="gap:10px;min-width:0">
           <span class="kicker">Album bei Tidal</span>
           <h1 class="album-title">${esc(a.title)}</h1>
           ${artist ? `<a class="album-artist" href="#/interpret/${encodeURIComponent(artist)}">${esc(a.artist)}</a>` : ''}
           <span class="muted">${[a.year, a.quality, `${a.tracks.length} Titel`, fmtDuration(a.tracks.reduce((s, t) => s + (t.duration || 0), 0))].filter(Boolean).map(esc).join(' · ')}</span>
-          <div class="row" style="margin-top:6px">
-            <a class="btn primary" href="${esc(a.url)}" target="_blank" rel="noopener">In Tidal öffnen ↗</a>
-            ${local ? `<a class="btn" href="#/album/${encodeURIComponent(local.id)}">Hast du auch als ${esc(local.formats.filter((f) => f !== 'Spotify').join(' + ') || 'Spotify')}</a>` : ''}
-          </div>
+          ${tdButtons('album', a.tidalId)}
+          ${local ? `<a class="link" href="#/album/${encodeURIComponent(local.id)}">Hast du auch als ${esc(local.formats.filter((f) => f !== 'Spotify').join(' + ') || 'Spotify')}</a>` : ''}
         </div>
       </div>
-      <div class="tracks">${a.tracks.map((t, i) => `${multiDisc && (i === 0 || a.tracks[i - 1].disc !== t.disc) ? `<div class="disc">CD ${t.disc}</div>` : ''}<button class="track" data-td="${esc(t.id)}"><span class="n">${t.n}</span><span class="tt">${esc(t.title)}</span><span></span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
-    </div>
-    <aside class="stack" style="gap:12px"><div class="box"><h3>Tidal-Player</h3>${tdEmbed('albums', a.tidalId)}${tdNote}</div></aside>
-  </div>`;
-  $$('[data-td]', content).forEach((b) => b.addEventListener('click', () => {
-    if (player.playing) player.toggle();
-    content.querySelector('.td-embed').outerHTML = tdEmbed('tracks', b.dataset.td);
-    $$('[data-td]', content).forEach((x) => x.classList.toggle('playing', x === b));
-  }));
+      <div class="tracks">${a.tracks.map((t, i) => `${multiDisc && (i === 0 || a.tracks[i - 1].disc !== t.disc) ? `<div class="disc">CD ${t.disc}</div>` : ''}${tdTrackLink(t, i)}`).join('')}</div>
+    </div>`;
 }
 
 async function viewTidalPlaylist(r) {
@@ -819,26 +812,18 @@ async function viewTidalPlaylist(r) {
   content.innerHTML = '<p class="muted">Lädt …</p>';
   const p = await tidal.playlist(r.arg);
   if (current.key !== r.key) return;
-  content.innerHTML = `<div class="album-layout">
-    <div class="stack" style="gap:28px;min-width:0">
+  content.innerHTML = `<div class="stack" style="gap:28px;min-width:0">
       <div class="album-head">${coverHtml({ id: 'tdpl:' + p.id, title: p.name, artist: 'Tidal', image: p.image }, 600)}
         <div class="stack" style="gap:10px;min-width:0">
           <span class="kicker">Playlist bei Tidal</span>
           <h1 class="album-title">${esc(p.name)}</h1>
           ${p.description ? `<span class="muted">${esc(p.description)}</span>` : ''}
           <span class="muted">${p.tracks.length} Titel · ${fmtDuration(p.tracks.reduce((s, t) => s + (t.duration || 0), 0))}</span>
-          <div class="row" style="margin-top:6px"><a class="btn primary" href="${esc(p.url)}" target="_blank" rel="noopener">In Tidal öffnen ↗</a></div>
+          ${tdButtons('playlist', p.id)}
         </div>
       </div>
-      <div class="tracks">${p.tracks.map((t, i) => `<button class="track" data-td="${esc(t.id)}"><span class="n">${i + 1}</span><span class="tt">${esc(t.title)}<span class="ta">${esc([t.artist, t.album].filter(Boolean).join(' · '))}</span></span><span></span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
-    </div>
-    <aside class="stack" style="gap:12px"><div class="box"><h3>Tidal-Player</h3>${tdEmbed('playlists', p.id)}${tdNote}</div></aside>
-  </div>`;
-  $$('[data-td]', content).forEach((b) => b.addEventListener('click', () => {
-    if (player.playing) player.toggle();
-    content.querySelector('.td-embed').outerHTML = tdEmbed('tracks', b.dataset.td);
-    $$('[data-td]', content).forEach((x) => x.classList.toggle('playing', x === b));
-  }));
+      <div class="tracks">${p.tracks.map((t, i) => tdTrackLink(t, i, [t.artist, t.album].filter(Boolean).join(' · '))).join('')}</div>
+    </div>`;
 }
 
 function tidalPrompt(what) {

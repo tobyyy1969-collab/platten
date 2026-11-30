@@ -3,6 +3,8 @@
 // abspielen; ganze Lieder nur über den eingebetteten Tidal-Player (embed.tidal.com) und nur für Abonnenten.
 // Deshalb spielt BulldogBeats Tidal über diesen Player bzw. „In Tidal öffnen“, nicht über die eigene Warteschlange.
 
+import { shared } from './lib.js';
+
 const API = 'https://openapi.tidal.com/v2';
 const LOGIN = 'https://login.tidal.com/authorize';
 const TOKEN = 'https://auth.tidal.com/v1/oauth2/token';
@@ -228,25 +230,25 @@ export function norm(s) {
 }
 
 /** Album zu Interpret und Titel suchen (für die Albumseite). */
-export async function findAlbum(artist, title) {
-  const key = 'bb.td.find.' + norm(artist) + '|' + norm(title);
-  const hit = ls.get(key);
-  if (hit && Date.now() - hit.at < 7 * 864e5) return hit.album;
+export function findAlbum(artist, title) {
+  return shared('td:find:' + norm(artist) + '|' + norm(title), 7, () => findAlbumLive(artist, title));
+}
+
+async function findAlbumLive(artist, title) {
   const { ids } = await searchRaw(`${artist} ${title}`.trim(), 'albums');
   const list = await albumsById(ids('albums').slice(0, 10));
   const nt = norm(title).replace(/ (remaster(ed)?|deluxe|edition|version).*$/, '');
   const na = norm(String(artist).split(',')[0]);
   const ok = (a) => !artist || a.artist.split(', ').some((n) => norm(n) === na);
-  const album = list.find((a) => ok(a) && norm(a.title) === norm(title)) || list.find((a) => ok(a) && norm(a.title).startsWith(nt)) || null;
-  ls.set(key, { at: Date.now(), album });
-  return album;
+  return list.find((a) => ok(a) && norm(a.title) === norm(title)) || list.find((a) => ok(a) && norm(a.title).startsWith(nt)) || null;
 }
 
 /** Interpret und seine Alben bei Tidal, eine Woche im Browser gemerkt. */
-export async function artistWithAlbums(name) {
-  const key = 'bb.td.artist.' + norm(name);
-  const hit = ls.get(key);
-  if (hit && Date.now() - hit.at < 7 * 864e5) return hit;
+export function artistWithAlbums(name) {
+  return shared('td:artist:' + norm(name), 7, () => artistWithAlbumsLive(name));
+}
+
+async function artistWithAlbumsLive(name) {
   const { ids, inc } = await searchRaw(name, 'artists');
   const n = norm(name);
   const ar = ids('artists').map((id) => inc.get(`artists:${id}`)).find((x) => norm(x?.attributes?.name) === n);
@@ -255,9 +257,7 @@ export async function artistWithAlbums(name) {
     const r = await callAll(`/artists/${ar.id}/relationships/albums`, {}, 200);
     albums = await albumsById(r.data.map((x) => x.id));
   }
-  const out = { ar: ar ? { id: ar.id, name: ar.attributes.name } : null, albums, at: Date.now() };
-  ls.set(key, out);
-  return out;
+  return { ar: ar ? { id: ar.id, name: ar.attributes.name } : null, albums, at: Date.now() };
 }
 
 /** Ein Album mit Titelliste. */
@@ -316,6 +316,6 @@ export async function playlist(id) {
   return { id, name: at.name || 'Playlist', description: at.description || '', image: pickImage(art, 640), url: shareLink(at, 'playlist', id), tracks };
 }
 
-/** Adresse des eingebetteten Tidal-Players. */
-export const embedUrl = (kind, id) => `https://embed.tidal.com/${kind}/${encodeURIComponent(id)}`;
-export const openUrl = (kind, id) => `https://tidal.com/browse/${kind}/${encodeURIComponent(id)}`;
+/** Abspielen in Tidal selbst (ganze Lieder): Webplayer bzw. auf dem iPhone die Tidal-App, und die Mac-App. */
+export const listenUrl = (kind, id) => `https://listen.tidal.com/${kind}/${encodeURIComponent(id)}`;
+export const appUrl = (kind, id) => `tidal://${kind}/${encodeURIComponent(id)}`;

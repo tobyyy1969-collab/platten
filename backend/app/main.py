@@ -61,6 +61,8 @@ def startup() -> None:
     (config.DATA_DIR / "covers").mkdir(parents=True, exist_ok=True)
     if os.environ.get("BB_NO_AUTOSCAN") != "1":
         threading.Thread(target=_scan_loop, daemon=True, name="scan").start()
+    if os.environ.get("BB_NO_PREFETCH") != "1":
+        threading.Thread(target=musicbrainz.prefetch_loop, daemon=True, name="mb-prefetch").start()
 
 
 def _version() -> str:
@@ -102,7 +104,8 @@ def status():
     }
     return {"scan": scanner.state, "tracks": counts, "albums": albums_by_format,
             "version": _version(), "music_dirs": [str(d) for d in config.MUSIC_DIRS],
-            "spotify_client_id": config.SPOTIFY_CLIENT_ID, "tidal_client_id": config.TIDAL_CLIENT_ID}
+            "spotify_client_id": config.SPOTIFY_CLIENT_ID, "tidal_client_id": config.TIDAL_CLIENT_ID,
+            "mb_prefetch": musicbrainz.prefetch_state}
 
 
 @app.post("/api/scan")
@@ -241,6 +244,26 @@ def mb_undo(aid: str):
     if f.exists():
         f.unlink()
     _bump_version()
+    return {"ok": True}
+
+
+@app.get("/api/shared/{key:path}")
+def shared_get(key: str, days: float = 7):
+    """Gemerkte Spotify-/Tidal-Antwort, damit nicht jedes Gerät neu fragen muss."""
+    r = db.connect().execute("SELECT data, fetched FROM shared_cache WHERE key=?", (key,)).fetchone()
+    if not r or time.time() - r[1] > days * 86400:
+        raise HTTPException(404, "nicht gemerkt")
+    return Response(r[0], media_type="application/json")
+
+
+@app.put("/api/shared/{key:path}")
+async def shared_put(key: str, request: Request):
+    body = await request.body()
+    if len(body) > 2_000_000 or not key.startswith(("sp:", "td:")):
+        raise HTTPException(400, "zu groß oder unbekannt")
+    json.loads(body)
+    with db.writing() as w:
+        w.execute("INSERT OR REPLACE INTO shared_cache VALUES(?,?,?)", (key, body.decode("utf-8"), time.time()))
     return {"ok": True}
 
 

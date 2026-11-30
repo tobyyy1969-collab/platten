@@ -33,6 +33,13 @@ _mb_lock = threading.Lock()
 _mb_last = 0.0
 _key_locks: dict[str, threading.Lock] = {}
 _key_locks_guard = threading.Lock()
+_fg_waiting = 0  # Anfragen von geöffneten Seiten, die gerade auf MusicBrainz warten
+_refreshing: set[str] = set()
+prefetch_state = {"running": False, "done": 0, "total": 0, "last_pass": None}
+
+
+def _background() -> bool:
+    return threading.current_thread().name.startswith("mb-")
 
 
 def _get(url: str, params: dict | None = None, timeout: float = 15):
@@ -45,8 +52,24 @@ def _get(url: str, params: dict | None = None, timeout: float = 15):
 
 def _mb(path: str, **params):
     """MusicBrainz-Anfrage mit höchstens einer Anfrage pro Sekunde."""
-    global _mb_last
+    global _mb_last, _fg_waiting
     params["fmt"] = "json"
+    bg = _background()
+    if bg:
+        # Vorladen im Hintergrund lässt geöffnete Seiten immer vor
+        while _fg_waiting > 0:
+            time.sleep(0.3)
+    else:
+        _fg_waiting += 1
+    try:
+        return _mb_locked(path, params)
+    finally:
+        if not bg:
+            _fg_waiting -= 1
+
+
+def _mb_locked(path: str, params: dict):
+    global _mb_last
     with _mb_lock:
         for attempt in range(5):
             wait = 1.1 - (time.time() - _mb_last)
@@ -78,6 +101,22 @@ def _cached(key: str, build):
         age = time.time() - r[1]
         if age < (FRESH if data.get("found") else RETRY):
             return data
+        if not _background():
+            # Veraltet: sofort den letzten Stand zeigen und im Hintergrund auffrischen
+            if key not in _refreshing:
+                _refreshing.add(key)
+
+                def refresh():
+                    try:
+                        _build_and_store(key, build, r)
+                    finally:
+                        _refreshing.discard(key)
+                threading.Thread(target=refresh, daemon=True, name="mb-refresh").start()
+            return data
+    return _build_and_store(key, build, r)
+
+
+def _build_and_store(key: str, build, r):
     with _key_locks_guard:
         lock = _key_locks.setdefault(key, threading.Lock())
     with lock:
@@ -90,7 +129,7 @@ def _cached(key: str, build):
             log.warning("MusicBrainz/Wikipedia für %s: %s", key, e)
             if r:
                 return json.loads(r[0])
-            return {"found": False, "error": "MusicBrainz ist gerade nicht erreichbar."}
+            return {"found": False, "error": "MusicBrainz antwortet gerade nicht. BulldogBeats holt die Angaben im Hintergrund nach."}
         with db.writing() as w:
             w.execute("INSERT OR REPLACE INTO mb_cache VALUES(?,?,?)",
                       (key, json.dumps(data, ensure_ascii=False), time.time()))
@@ -301,3 +340,44 @@ def album(artist_name: str, title: str) -> dict:
                 "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
                 "url": f"https://musicbrainz.org/release-group/{g['id']}"}
     return _cached(f"album2|{norm(artist_name)}|{norm(title)}", build)
+
+
+# ---------------------------------------------------------------- Vorladen im Hintergrund
+
+def _fresh(key: str) -> bool:
+    r = db.connect().execute("SELECT data, fetched FROM mb_cache WHERE key=?", (key,)).fetchone()
+    if not r:
+        return False
+    return time.time() - r[1] < (FRESH if json.loads(r[0]).get("found") else RETRY)
+
+
+def prefetch_loop(start_delay: float = float(os.environ.get("MB_PREFETCH_DELAY", "120")), pause_hours: float = 6) -> None:
+    """Holt Interpreten- und Albumangaben für die ganze Sammlung in Ruhe vorab.
+    Geöffnete Seiten lesen dann nur noch aus der App-Datenbank und müssen nicht warten."""
+    from . import scanner
+    time.sleep(start_delay)
+    while True:
+        try:
+            con = db.connect()
+            artists = {}
+            for a, t in con.execute("SELECT artist, title FROM albums WHERE COALESCE(kind,'') NOT IN ('sampler','single')"):
+                if a and not scanner.is_various(a):
+                    artists.setdefault(a, []).append(t)
+            albums = [(a, t) for a, t in con.execute("SELECT artist, title FROM albums WHERE COALESCE(kind,'') != 'single'")]
+            jobs = [("artist|" + norm(a), lambda a=a, ts=ts: artist(a, ts)) for a, ts in artists.items()]
+            jobs += [(f"album2|{norm(a)}|{norm(t)}", lambda a=a, t=t: album(a, t)) for a, t in albums]
+            todo = [(k, fn) for k, fn in jobs if not _fresh(k)]
+            prefetch_state.update(running=True, done=0, total=len(todo))
+            log.info("MusicBrainz vorladen: %d von %d Einträgen fehlen oder sind veraltet", len(todo), len(jobs))
+            for k, fn in todo:
+                try:
+                    fn()
+                except Exception as e:
+                    log.info("Vorladen %s: %s", k, e)
+                prefetch_state["done"] += 1
+                time.sleep(0.5)
+            prefetch_state.update(running=False, last_pass=time.time())
+        except Exception as e:
+            log.warning("MusicBrainz vorladen: %s", e)
+            prefetch_state["running"] = False
+        time.sleep(pause_hours * 3600)
