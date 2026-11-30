@@ -33,7 +33,7 @@ _EDITION = re.compile(r"\s*[\(\[][^\)\]]*(remaster|deluxe|edition|bonus|expanded
 _LEADING_NUM = re.compile(r"^\s*\d{1,3}\s*[-._)]\s*")
 _VA_PREFIX = re.compile(r"^\s*(va|v\.\s*a\.?|various( artists)?|verschiedene( interpreten)?|diverse|sampler)\s*[-–:]\s*", re.I)
 # Bei Änderungen an der Album-Bildung erhöhen: dann wird beim nächsten Start neu zusammengestellt.
-GROUPING_VERSION = "5"
+GROUPING_VERSION = "6"
 # "Kuschel Jazz 2003 CD 1", "Modern Rock Disc 2", "Album (CD2)"
 _DISC_SUFFIX = re.compile(r"[\s,:;_\-–]*[\(\[]?\s*(?:cd|disc|disk)\s*(\d{1,2})(?:\s*(?:of|von|/)\s*\d+)?\s*[\)\]]?\s*$", re.I)
 _LOOSE_PARENT = re.compile(r"single|einzel", re.I)
@@ -316,8 +316,14 @@ def _plan(rows) -> dict:
         ad = album_dir(r["dir"])
         if r["album"]:
             ak = _akey(r["album"])
-            if len(by_dir_album[(ad, ak)]) >= 3:
+            aas = by_dir_album[(ad, ak)]
+            if len(aas) >= 3 or (len(aas) == 2 and any(is_various(x) for x in aas)):
+                # Mehrere Album-Interpreten im selben Ordner, oder einzelne Titel als
+                # "Various Artists" getaggt: ein Sampler/Soundtrack, nicht zerteilen
                 keys[r["id"]] = ("sampler", ad, ak)
+            elif len(aas) == 2:
+                # Zwei Album-Interpreten im selben Ordner (Tippfehler, ein Titel abweichend): ein Album
+                keys[r["id"]] = ("dir", ad, ak)
             elif r["albumartist"]:
                 keys[r["id"]] = ("aa", norm(r["albumartist"]), ak)
             else:
