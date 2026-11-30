@@ -204,17 +204,20 @@ async function albumsById(ids) {
   return out;
 }
 
-const searchPath = (q) => `/searchResults/${encodeURIComponent(q)}`;
+/** Suche: erst die Suchergebnisse anlegen (/searchResults?filter[query]=…), die Treffer stehen in den Beziehungen. */
+async function searchRaw(q, include) {
+  const d = await call('/searchResults', { 'filter[query]': q, include });
+  const res = Array.isArray(d.data) ? d.data[0] : d.data;
+  const inc = index(d.included);
+  const ids = (name) => rel(res, name).map((x) => x.id);
+  return { ids, inc };
+}
 
 /** Suche: Alben und Interpreten. */
 export async function search(q) {
-  const [al, ar] = await Promise.all([
-    call(searchPath(q) + '/relationships/albums', { include: 'albums' }),
-    call(searchPath(q) + '/relationships/artists', { include: 'artists' }).catch(() => ({ data: [], included: [] })),
-  ]);
-  const albums = await albumsById((al.data || []).slice(0, 12).map((x) => x.id));
-  const ainc = index(ar.included);
-  const artists = (ar.data || []).map((x) => ainc.get(`artists:${x.id}`)).filter(Boolean)
+  const { ids, inc: ainc } = await searchRaw(q, 'albums,artists');
+  const albums = await albumsById(ids('albums').slice(0, 12));
+  const artists = ids('artists').map((id) => ainc.get(`artists:${id}`)).filter(Boolean)
     .map((x) => ({ id: x.id, name: x.attributes?.name })).filter((x) => x.name).slice(0, 8);
   return { albums, artists };
 }
@@ -229,8 +232,8 @@ export async function findAlbum(artist, title) {
   const key = 'bb.td.find.' + norm(artist) + '|' + norm(title);
   const hit = ls.get(key);
   if (hit && Date.now() - hit.at < 7 * 864e5) return hit.album;
-  const d = await call(searchPath(`${artist} ${title}`.trim()) + '/relationships/albums', { include: 'albums' });
-  const list = await albumsById((d.data || []).slice(0, 10).map((x) => x.id));
+  const { ids } = await searchRaw(`${artist} ${title}`.trim(), 'albums');
+  const list = await albumsById(ids('albums').slice(0, 10));
   const nt = norm(title).replace(/ (remaster(ed)?|deluxe|edition|version).*$/, '');
   const na = norm(String(artist).split(',')[0]);
   const ok = (a) => !artist || a.artist.split(', ').some((n) => norm(n) === na);
@@ -244,10 +247,9 @@ export async function artistWithAlbums(name) {
   const key = 'bb.td.artist.' + norm(name);
   const hit = ls.get(key);
   if (hit && Date.now() - hit.at < 7 * 864e5) return hit;
-  const d = await call(searchPath(name) + '/relationships/artists', { include: 'artists' });
-  const inc = index(d.included);
+  const { ids, inc } = await searchRaw(name, 'artists');
   const n = norm(name);
-  const ar = (d.data || []).map((x) => inc.get(`artists:${x.id}`)).find((x) => norm(x?.attributes?.name) === n);
+  const ar = ids('artists').map((id) => inc.get(`artists:${id}`)).find((x) => norm(x?.attributes?.name) === n);
   let albums = [];
   if (ar) {
     const r = await callAll(`/artists/${ar.id}/relationships/albums`, {}, 200);
