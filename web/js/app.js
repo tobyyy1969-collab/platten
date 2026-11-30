@@ -402,7 +402,7 @@ async function viewAlbum(r) {
     let lastDisc = null;
     const rows = tracks.map((t, i) => {
       const disc = t.disc || 1;
-      const head = multiDisc && disc !== lastDisc ? `<div class="disc">CD ${disc}</div>` : '';
+      const head = multiDisc && disc !== lastDisc ? `<div class="disc">CD ${disc}${t.disc_name ? ` · ${esc(t.disc_name)}` : ''}</div>` : '';
       lastDisc = disc;
       const sub = t.artist && t.artist !== a.artist && t.artist !== a.artists ? `<span class="ta">${artistLinks(t.artist)}</span>` : '';
       return `${head}<button class="track" data-i="${i}" data-id="${esc(t.id)}"><span class="n">${t.track || i + 1}</span>

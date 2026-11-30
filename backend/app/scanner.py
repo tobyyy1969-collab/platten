@@ -27,11 +27,13 @@ VARIOUS = "Verschiedene Interpreten"
 _VARIOUS_NAMES = {"various artists", "various", "va", "diverse", "diverse interpreten",
                   "verschiedene interpreten", "verschiedene", "sampler", "compilation"}
 _DISC_DIR = re.compile(r"^\s*(cd|disc|disk|scheibe|seite|side)[\s._-]*\d+\b.*$|^\s*\d{1,2}\s*$", re.I)
+# Nummer und Zusatz aus "CD1", "CD 2 Unmixed …", "Disc_3 - Bonus", "02"
+_DISC_NUM = re.compile(r"^\s*(?:(cd|disc|disk|scheibe|seite|side)[\s._-]*(\d+)\b|(\d{1,2})\s*$)(.*)$", re.I)
 _EDITION = re.compile(r"\s*[\(\[][^\)\]]*(remaster|deluxe|edition|bonus|expanded|anniversary)[^\)\]]*[\)\]]\s*", re.I)
 _LEADING_NUM = re.compile(r"^\s*\d{1,3}\s*[-._)]\s*")
 _VA_PREFIX = re.compile(r"^\s*(va|v\.\s*a\.?|various( artists)?|verschiedene( interpreten)?|diverse|sampler)\s*[-–:]\s*", re.I)
 # Bei Änderungen an der Album-Bildung erhöhen: dann wird beim nächsten Start neu zusammengestellt.
-GROUPING_VERSION = "4"
+GROUPING_VERSION = "5"
 # "Kuschel Jazz 2003 CD 1", "Modern Rock Disc 2", "Album (CD2)"
 _DISC_SUFFIX = re.compile(r"[\s,:;_\-–]*[\(\[]?\s*(?:cd|disc|disk)\s*(\d{1,2})(?:\s*(?:of|von|/)\s*\d+)?\s*[\)\]]?\s*$", re.I)
 _LOOSE_PARENT = re.compile(r"single|einzel", re.I)
@@ -369,8 +371,14 @@ def _disc_hint(t) -> int | None:
     if disc:
         return disc
     name = Path(t["dir"]).name
-    m = re.search(r"(\d{1,2})\s*$", name) if _DISC_DIR.match(name) else None
-    return int(m.group(1)) if m else strip_disc(name)[1]
+    m = _DISC_NUM.match(name)
+    return int(m.group(2) or m.group(3)) if m else strip_disc(name)[1]
+
+
+def disc_label(d: str | None) -> str | None:
+    """Zusatz im CD-Ordnernamen: "CD1 Mixed by Blank & Jones" → "Mixed by Blank & Jones"."""
+    m = _DISC_NUM.match(Path(d).name) if d else None
+    return m.group(4).strip(" -–_.:()[]") or None if m else None
 
 
 def album_id(artist: str, title: str) -> str:

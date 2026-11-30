@@ -285,7 +285,7 @@ def _track_out(r) -> dict:
     return {"id": r["id"], "title": r["title"], "artist": r["artist"], "album": r["album"],
             "album_id": r["album_id"], "disc": r["disc"], "track": r["track"], "format": r["format"],
             "duration": r["duration"], "bitrate": r["bitrate"], "samplerate": r["samplerate"],
-            "bitdepth": r["bitdepth"], "year": r["year"]}
+            "bitdepth": r["bitdepth"], "year": r["year"], "disc_name": scanner.disc_label(r["dir"])}
 
 
 @app.get("/api/album/{aid}")
