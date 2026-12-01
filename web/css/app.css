@@ -173,7 +173,7 @@ h2.section::after { content: ''; display: inline-block; width: 34px; height: 3px
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: inherit; }
 
 /* ---------------------------------------------------------------- Raster */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 22px 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 26px 20px; }
 .grid.small { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 16px 14px; }
 .tile { display: flex; flex-direction: column; gap: 7px; min-width: 0; color: var(--text); content-visibility: auto; contain-intrinsic-size: 128px 200px; }
 .tile:hover { color: var(--text); }
