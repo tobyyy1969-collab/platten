@@ -33,7 +33,7 @@ _EDITION = re.compile(r"\s*[\(\[][^\)\]]*(remaster|deluxe|edition|bonus|expanded
 _LEADING_NUM = re.compile(r"^\s*\d{1,3}\s*[-._)]\s*")
 _VA_PREFIX = re.compile(r"^\s*(va|v\.\s*a\.?|various( artists)?|verschiedene( interpreten)?|diverse|sampler)\s*[-–:]\s*", re.I)
 # Bei Änderungen an der Album-Bildung erhöhen: dann wird beim nächsten Start neu zusammengestellt.
-GROUPING_VERSION = "6"
+GROUPING_VERSION = "7"
 # "Kuschel Jazz 2003 CD 1", "Modern Rock Disc 2", "Album (CD2)"
 _DISC_SUFFIX = re.compile(r"[\s,:;_\-–]*[\(\[]?\s*(?:cd|disc|disk)\s*(\d{1,2})(?:\s*(?:of|von|/)\s*\d+)?\s*[\)\]]?\s*$", re.I)
 _LOOSE_PARENT = re.compile(r"single|einzel", re.I)
@@ -480,7 +480,8 @@ def rebuild() -> None:
             genre, a["compilation"], ",".join(formats), _quality(trs),
             len(main), sum(t["duration"] or 0 for t in main), cover, pic, min(t["added"] or 0 for t in trs), kind,
         ))
-        track_updates.extend((a["id"], t["disc"] or _disc_hint(t), t["id"]) for t in trs)
+        # "Album (CD 3)" im Album-Tag zählt mehr als discnumber=1 (oft falsch, wenn jede CD einzeln gerippt wurde)
+        track_updates.extend((a["id"], strip_disc(t["album"])[1] or t["disc"] or _disc_hint(t), t["id"]) for t in trs)
         fts.append(("album", a["id"], a["title"], a["artist"], ""))
     for r in rows:
         fts.append(("track", str(r["id"]), r["title"], r["artist"], r["album"] or ""))
