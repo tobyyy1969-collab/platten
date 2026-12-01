@@ -790,31 +790,100 @@ const tdTrackLink = (t, i, sub) => `<a class="track" href="${esc(tidal.listenUrl
 const TAG_COMMON = [['album', 'Album'], ['albumartist', 'Album-Interpret'], ['year', 'Jahr'], ['genre', 'Genre']];
 
 async function viewTags(r) {
-  const id = r.arg;
+  const ids = [...new Set(r.arg.split(',').filter(Boolean))];
+  const id = ids[0];
+  const merge = ids.length > 1;
   content.innerHTML = '<p class="muted">Tags werden gelesen …</p>';
-  let d;
-  try { d = await api.albumTags(id); } catch {
+  if (!lib.version) await loadLibrary();
+  let parts;
+  try { parts = await Promise.all(ids.map((x) => api.albumTags(x))); } catch {
     content.innerHTML = '<p class="muted">Dieses Album gibt es so nicht mehr, vielleicht heißt es nach einer Änderung anders. <a class="link" href="#/alben">Zu den Alben</a></p>';
     return;
   }
-  const tr = d.tracks;
+  // Bei mehreren Alben: CD-Nummern fortlaufend vergeben (Album 1 → CD 1, Album 2 → CD 2 …)
+  // Einzeltitel aus demselben Ordner (Sampler) bleiben auf einer CD und werden durchnummeriert.
+  let offset = 0;
+  const folderBase = new Map();
+  const tr = parts.flatMap((p, i) => {
+    const folder = p.tracks[0]?.folder || i;
+    const maxDisc = Math.max(1, ...p.tracks.map((t) => +t.disc || 1));
+    if (!folderBase.has(folder)) { folderBase.set(folder, offset); offset += maxDisc; }
+    const base = folderBase.get(folder);
+    return p.tracks.map((t) => ({ ...t, part: i, newDisc: merge ? base + (+t.disc || 1) : t.disc, newTrack: t.track }));
+  });
+  if (merge) {
+    if (offset <= 1) tr.forEach((t) => { if (!t.disc) t.newDisc = t.disc; }); // nur eine CD: keine CD-Nummer nötig
+    const byDisc = {};
+    tr.forEach((t) => (byDisc[t.newDisc || 1] ||= []).push(t));
+    for (const list of Object.values(byDisc)) {
+      if (new Set(list.map((t) => +t.track || 0)).size < list.length) {
+        list.sort((a, b) => collator.compare(a.file, b.file)).forEach((t, n) => { t.newTrack = n + 1; });
+      }
+    }
+    const order = (t) => (+t.newDisc || 1) * 1000 + (+t.newTrack || 0);
+    tr.sort((a, b) => order(a) - order(b));
+  }
+  const writable = parts.every((p) => p.writable);
   const same = (k) => { const v = new Set(tr.map((t) => t[k] ?? '')); return v.size === 1 ? [...v][0] : null; };
   const common = Object.fromEntries([...TAG_COMMON.map(([k]) => [k, same(k)]), ['compilation', same('compilation')]]);
+  const most = (k) => { const c = {}; tr.forEach((t) => { if (t[k]) c[t[k]] = (c[t[k]] || 0) + 1; }); return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || ''; };
+  const manyArtists = new Set(tr.map((t) => (t.artist || '').toLowerCase())).size > 2;
+  const pre = { ...common };
+  if (merge) {
+    // Zusammenführen braucht einen gemeinsamen Albumnamen und Album-Interpreten
+    pre.album = common.album ?? (lib.byId.get(id)?.title || most('album')).replace(/\s*[([]?\s*(cd|disc|disk)\s*\d+\s*[)\]]?\s*$/i, '');
+    pre.albumartist = common.albumartist ?? (manyArtists ? 'Various Artists' : most('albumartist') || most('artist'));
+    pre.year = common.year ?? most('year');
+    pre.genre = common.genre ?? most('genre');
+    if (manyArtists) pre.compilation = 1;
+  }
   const multiFormat = new Set(tr.map((t) => t.format)).size > 1;
   const val = (v) => esc(v ?? '');
+  const meta = lib.byId.get(id) || {};
+  const spImg = meta.imageLarge || meta.image || '';
+  const titles = ids.map((x) => lib.byId.get(x)?.title || x);
   content.innerHTML = `<div class="stack tag-edit" style="gap:22px">
     <div class="stack" style="gap:6px">
       <a class="link" href="#/album/${encodeURIComponent(id)}">‹ Zurück zum Album</a>
       <h1 class="album-title" style="margin:0">Tags bearbeiten</h1>
-      <p class="muted" style="margin:0">Änderungen werden direkt in die Musikdateien geschrieben, ohne Sicherung. Bilder und Liedtexte in den Dateien bleiben unverändert.</p>
-      ${d.writable ? '' : '<p class="tag-warn">Der Musikordner ist auf dem Server noch schreibgeschützt. Speichern geht erst, wenn er dort freigegeben ist.</p>'}
+      <p class="muted" style="margin:0">Änderungen werden direkt in die Musikdateien geschrieben, ohne Sicherung. Liedtexte in den Dateien bleiben unverändert.</p>
+      ${writable ? '' : '<p class="tag-warn">Der Musikordner ist auf dem Server noch schreibgeschützt. Speichern geht erst, wenn er dort freigegeben ist.</p>'}
+      ${merge ? `<p class="tag-merge"><span>Diese ${ids.length} Alben werden beim Speichern zu <b>einem</b> Album zusammengefasst:</span>${titles.map((t, i) => `<span>CD ${i + 1}: ${esc(t)} <button class="link" data-drop="${esc(ids[i])}">entfernen</button></span>`).join('')}</p>` : ''}
     </div>
-    <section class="box stack" style="gap:12px"><h3>Für alle ${tr.length} Titel</h3>
-      <div class="tag-grid">
-        ${TAG_COMMON.map(([k, l]) => `<label><span>${l}</span><input data-common="${k}" value="${val(common[k])}" ${common[k] === null ? 'placeholder="verschieden (leer lassen = nicht ändern)"' : ''} ${k === 'year' ? 'inputmode="numeric"' : ''} autocomplete="off"></label>`).join('')}
-        <label class="check"><input type="checkbox" data-common="compilation" ${common.compilation ? 'checked' : ''} ${common.compilation === null ? 'data-mixed="1"' : ''}><span>Sampler (verschiedene Interpreten)</span></label>
+
+    <section class="box stack tag-cover" style="gap:12px"><h3>Cover</h3>
+      <div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
+        <div class="tag-cover-img" id="tag-cover-img">${coverHtml({ ...meta, id }, 300)}</div>
+        <div class="stack" style="gap:8px;min-width:0;flex:1">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <label class="btn"><input type="file" accept="image/*" id="tag-cover-file" hidden>Bild auswählen …</label>
+            <button class="btn" data-cover-src="mb">Von MusicBrainz</button>
+            ${spImg.startsWith('https://') ? '<button class="btn" data-cover-src="sp">Von Spotify</button>' : ''}
+          </div>
+          <label class="check-row"><input type="checkbox" id="tag-cover-embed" checked> Auch in die Musikdateien einbetten</label>
+          <span class="muted" style="font-size:12.5px">Das Bild wird als cover.jpg in den Albumordner gelegt (bis 1200 Pixel groß). ${merge ? 'Gilt für das erste Album; nach dem Zusammenführen hier noch einmal für das ganze Album setzen.' : ''}</span>
+          <div class="row" style="gap:8px" id="tag-cover-actions" hidden>
+            <button class="btn primary" data-cover-save ${writable ? '' : 'disabled'}>Dieses Cover speichern</button>
+            <button class="btn" data-cover-cancel>Verwerfen</button>
+          </div>
+        </div>
       </div>
     </section>
+
+    <section class="box stack" style="gap:12px"><h3>Für alle ${tr.length} Titel</h3>
+      <div class="tag-grid">
+        ${TAG_COMMON.map(([k, l]) => `<label><span>${l}</span><input data-common="${k}" value="${val(pre[k])}" ${pre[k] === null ? 'placeholder="verschieden (leer lassen = nicht ändern)"' : ''} ${k === 'year' ? 'inputmode="numeric"' : ''} autocomplete="off"></label>`).join('')}
+        <label class="check"><input type="checkbox" data-common="compilation" ${pre.compilation ? 'checked' : ''} ${pre.compilation === null ? 'data-mixed="1"' : ''} ${merge && manyArtists ? 'data-touched="1"' : ''}><span>Sampler (verschiedene Interpreten)</span></label>
+      </div>
+    </section>
+
+    <section class="box stack" style="gap:10px" id="tag-related"><h3>Zu einem Album zusammenfassen</h3>
+      <p class="muted" style="margin:0;font-size:13.5px">Für CD-Boxen, die als einzelne Alben erscheinen, oder Sampler, bei denen jeder Titel einzeln steht: Alben dazunehmen, dann speichern.</p>
+      <div class="tag-related-list"><span class="muted">Suche Alben im selben Ordner …</span></div>
+      <input id="tag-find" placeholder="Anderes Album suchen …" autocomplete="off">
+      <div class="tag-find-list"></div>
+    </section>
+
     <section class="stack" style="gap:10px">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h2 class="section" style="margin:0">Titel</h2>
         <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -824,8 +893,8 @@ async function viewTags(r) {
       <div class="tag-rows">
         <div class="tag-row head"><span>Nr.</span><span>CD</span><span>Titel</span><span>Interpret</span></div>
         ${tr.map((t) => `<div class="tag-row" data-tid="${t.id}">
-          <input data-f="track" value="${val(t.track)}" inputmode="numeric" aria-label="Nummer">
-          <input data-f="disc" value="${val(t.disc)}" inputmode="numeric" aria-label="CD">
+          <input data-f="track" value="${val(t.newTrack)}" inputmode="numeric" aria-label="Nummer">
+          <input data-f="disc" value="${val(t.newDisc)}" inputmode="numeric" aria-label="CD">
           <input data-f="title" value="${val(t.title)}" aria-label="Titel">
           <input data-f="artist" value="${val(t.artist)}" aria-label="Interpret">
           <span class="file">${multiFormat ? `<b>${esc(t.format)}</b> · ` : ''}${esc(t.file)}</span>
@@ -833,23 +902,88 @@ async function viewTags(r) {
       </div>
     </section>
     <div class="row tag-save" style="gap:10px;flex-wrap:wrap">
-      <button class="btn primary" data-tag-save ${d.writable ? '' : 'disabled'}>In Dateien speichern</button>
+      <button class="btn primary" data-tag-save ${writable ? '' : 'disabled'}>${merge ? 'Zusammenfassen und in Dateien speichern' : 'In Dateien speichern'}</button>
       <a class="btn" href="#/album/${encodeURIComponent(id)}">Abbrechen</a>
       <span class="muted" data-tag-count></span>
     </div>
   </div>`;
+  const root = content.querySelector('.tag-edit');
+  const go = (list) => { location.hash = '#/tags/' + list.map(encodeURIComponent).join(','); };
 
+  // ---- Zusammenfassen
+  $$('[data-drop]', root).forEach((b) => { b.onclick = () => go(ids.filter((x) => x !== b.dataset.drop)); });
+  const relItem = (a) => `<div class="tag-rel"><span><b>${esc(a.title)}</b> <span class="muted">${esc([a.artist, a.year, a.count ? `${a.count} Titel` : '', a.folder].filter(Boolean).join(' · '))}</span></span>
+    <button class="btn" data-add="${esc(a.id)}">Dazunehmen</button></div>`;
+  const bindAdd = (el) => $$('[data-add]', el).forEach((b) => { b.onclick = () => go([...ids, b.dataset.add]); });
+  Promise.all(ids.map((x) => api.albumRelated(x).catch(() => ({ albums: [] })))).then((res) => {
+    const seen = new Set(ids);
+    const list = res.flatMap((x) => x.albums).filter((a) => !seen.has(a.id) && seen.add(a.id));
+    const el = root.querySelector('.tag-related-list');
+    if (!el) return;
+    const sameDir = list.filter((a) => a.same);
+    el.innerHTML = list.length
+      ? `${sameDir.length > 1 ? `<button class="btn" data-add-all>Alle ${sameDir.length} aus demselben Ordner dazunehmen</button>` : ''}${list.map(relItem).join('')}`
+      : '<span class="muted">Im selben Ordner liegen keine weiteren Alben.</span>';
+    bindAdd(el);
+    el.querySelector('[data-add-all]')?.addEventListener('click', () => go([...ids, ...sameDir.map((a) => a.id)]));
+  });
+  const find = root.querySelector('#tag-find');
+  find.addEventListener('input', () => {
+    const q = find.value.trim().toLowerCase();
+    const el = root.querySelector('.tag-find-list');
+    if (q.length < 2) { el.innerHTML = ''; return; }
+    const hits = lib.local.filter((a) => !ids.includes(a.id) && `${a.title} ${a.artist}`.toLowerCase().includes(q)).slice(0, 8);
+    el.innerHTML = hits.map((a) => relItem({ id: a.id, title: a.title, artist: a.artist, year: a.year, count: a.tracks })).join('') || '<span class="muted">Nichts gefunden.</span>';
+    bindAdd(el);
+  });
+
+  // ---- Cover
+  let coverJob = null;
+  const coverBox = root.querySelector('#tag-cover-img');
+  const coverActions = root.querySelector('#tag-cover-actions');
+  const showCover = (src, job) => {
+    coverJob = job;
+    coverBox.innerHTML = `<img class="cover" src="${esc(src)}" alt="">`;
+    coverActions.hidden = false;
+  };
+  root.querySelector('#tag-cover-file').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (f) showCover(URL.createObjectURL(f), { blob: f });
+  });
+  $$('[data-cover-src]', root).forEach((b) => {
+    b.onclick = () => (b.dataset.coverSrc === 'sp' ? showCover(spImg, { url: spImg })
+      : (b.disabled = true, api.mbPreview(id).then((p) => {
+        b.disabled = false;
+        if (!p.found || !p.cover_url) return toast('Bei MusicBrainz gibt es für dieses Album kein Cover.');
+        showCover(p.cover_url, { source: 'mb' });
+      }).catch((e) => { b.disabled = false; toast('MusicBrainz: ' + e.message); })));
+  });
+  root.querySelector('[data-cover-cancel]').onclick = () => { coverJob = null; coverActions.hidden = true; coverBox.innerHTML = coverHtml({ ...meta, id }, 300); };
+  root.querySelector('[data-cover-save]').onclick = async (e) => {
+    if (!coverJob) return;
+    e.target.disabled = true; e.target.textContent = 'Wird gespeichert …';
+    try {
+      const res = await api.setCover(id, coverJob, root.querySelector('#tag-cover-embed').checked);
+      lib.version = null; await loadLibrary();
+      toast(res.errors.length ? `Cover gespeichert, aber nicht in allen Dateien: ${res.errors[0]}` : 'Cover gespeichert.');
+      coverJob = null; coverActions.hidden = true;
+      coverBox.innerHTML = coverHtml({ ...lib.byId.get(res.album_id), id: res.album_id }, 300);
+    } catch (err) { toast('Cover speichern ging nicht: ' + err.message); }
+    e.target.disabled = false; e.target.textContent = 'Dieses Cover speichern';
+  };
+
+  // ---- Tags
   const changes = () => {
     const out = {};
     const put = (tid, k, v) => { (out[tid] ||= {})[k] = v; };
     for (const [k] of TAG_COMMON) {
-      const v = content.querySelector(`[data-common="${k}"]`).value.trim();
+      const v = root.querySelector(`[data-common="${k}"]`).value.trim();
       if (common[k] === null && !v) continue; // verschieden und nichts eingetragen: so lassen
       for (const t of tr) if (String(t[k] ?? '') !== v) put(t.id, k, v);
     }
-    const cb = content.querySelector('[data-common="compilation"]');
+    const cb = root.querySelector('[data-common="compilation"]');
     if (!(cb.dataset.mixed && !cb.dataset.touched)) for (const t of tr) if (!!t.compilation !== cb.checked) put(t.id, 'compilation', cb.checked ? 1 : '');
-    $$('.tag-row[data-tid]', content).forEach((row) => {
+    $$('.tag-row[data-tid]', root).forEach((row) => {
       const t = tr.find((x) => String(x.id) === row.dataset.tid);
       $$('[data-f]', row).forEach((inp) => { const v = inp.value.trim(); if (String(t[inp.dataset.f] ?? '') !== v) put(t.id, inp.dataset.f, v); });
     });
@@ -857,10 +991,9 @@ async function viewTags(r) {
   };
   const count = () => {
     const n = Object.keys(changes()).length;
-    content.querySelector('[data-tag-count]').textContent = n ? `${n} ${n === 1 ? 'Datei wird' : 'Dateien werden'} geändert` : 'Noch nichts geändert';
+    root.querySelector('[data-tag-count]').textContent = n ? `${n} ${n === 1 ? 'Datei wird' : 'Dateien werden'} geändert` : 'Noch nichts geändert';
   };
-  const root = content.querySelector('.tag-edit');
-  root.addEventListener('input', count);
+  root.addEventListener('input', (e) => { if (e.target.id !== 'tag-find') count(); });
   root.querySelector('[data-common="compilation"]').addEventListener('change', (e) => { e.target.dataset.touched = '1'; count(); });
   root.querySelector('[data-tag-num]').onclick = () => {
     const per = {};
@@ -879,8 +1012,12 @@ async function viewTags(r) {
   };
   count();
   root.querySelector('[data-tag-save]').onclick = async (e) => {
+    if (merge && (!root.querySelector('[data-common="album"]').value.trim() || !root.querySelector('[data-common="albumartist"]').value.trim())) {
+      return toast('Zum Zusammenfassen bitte Album und Album-Interpret eintragen.');
+    }
     const c = changes();
     if (!Object.keys(c).length) return toast('Es gibt noch nichts zu speichern.');
+    const label = e.target.textContent;
     e.target.disabled = true; e.target.textContent = 'Wird gespeichert …';
     try {
       const res = await api.writeTags(c);
@@ -890,7 +1027,7 @@ async function viewTags(r) {
       location.hash = '#/album/' + encodeURIComponent(res.album_id || id);
     } catch (err) {
       toast('Speichern ging nicht: ' + err.message);
-      e.target.disabled = false; e.target.textContent = 'In Dateien speichern';
+      e.target.disabled = false; e.target.textContent = label;
     }
   };
 }

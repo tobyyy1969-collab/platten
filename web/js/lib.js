@@ -91,6 +91,11 @@ export const api = {
   albumInfo: (artist, title) => get(`/api/info/album?${new URLSearchParams({ artist, title })}`),
   setKind: (id, kind) => fetch(`/api/kinds/${encodeURIComponent(id)}?kind=${encodeURIComponent(kind || '')}`, { method: 'PUT' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
   albumTags: (id) => get(`/api/album/${encodeURIComponent(id)}/tags`),
+  albumRelated: (id) => get(`/api/album/${encodeURIComponent(id)}/related`),
+  setCover: (id, job, embed) => fetch(`/api/album/${encodeURIComponent(id)}/cover?embed=${!!embed}`, job.blob
+    ? { method: 'POST', headers: { 'Content-Type': job.blob.type || 'image/jpeg' }, body: job.blob }
+    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job) })
+    .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   writeTags: (tracks) => fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tracks }) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   lyrics: (p) => get(`/api/lyrics?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== '' && v != null))}`),

@@ -5,8 +5,8 @@ entfernt das Feld. Bilder, Liedtexte und alle übrigen Tags bleiben unverändert
 """
 from __future__ import annotations
 
-from mutagen.flac import FLAC
-from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TCMP, TCON, TDOR, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TCMP, TCON, TDOR, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK
 
 FIELDS = ("title", "artist", "albumartist", "album", "year", "genre", "track", "disc", "compilation")
 
@@ -71,4 +71,25 @@ def write(path: str, fmt: str, changes: dict) -> None:
         t.delall(cls.__name__)
         if v:
             t.add(cls(encoding=3, text=[v]))
+    t.save(path)
+
+
+def set_picture(path: str, fmt: str, jpeg: bytes, width: int, height: int) -> None:
+    """Vorderseiten-Cover in die Datei einbetten (ersetzt vorhandene Bilder)."""
+    if fmt == "FLAC":
+        f = FLAC(path)
+        f.clear_pictures()
+        pic = Picture()
+        pic.type, pic.mime, pic.desc = 3, "image/jpeg", "Cover"
+        pic.width, pic.height, pic.depth = width, height, 24
+        pic.data = jpeg
+        f.add_picture(pic)
+        f.save()
+        return
+    try:
+        t = ID3(path)
+    except ID3NoHeaderError:
+        t = ID3()
+    t.delall("APIC")
+    t.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=jpeg))
     t.save(path)

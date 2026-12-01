@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import threading
+import urllib.request
 import time
 
 import anyio
@@ -245,7 +246,7 @@ def album_tags(aid: str):
         raise HTTPException(404, "Album nicht gefunden")
     return {"writable": _writable(rows[0]["path"]), "tracks": [
         {k: r[k] for k in ("id", "format", "title", "artist", "albumartist", "album", "year", "genre", "track", "disc", "compilation")}
-        | {"file": os.path.basename(r["path"])} for r in rows]}
+        | {"file": os.path.basename(r["path"]), "folder": scanner.album_dir(r["dir"])} for r in rows]}
 
 
 def _writable(path: str) -> bool:
@@ -293,6 +294,114 @@ async def tags_write(request: Request):
         _bump_version()
     new_id = con.execute("SELECT album_id FROM tracks WHERE id=?", (next(iter(wanted)),)).fetchone()
     return {"ok": not errors, "written": len(done), "errors": errors, "album_id": new_id[0] if new_id else None}
+
+
+_COVER_HOSTS = ("i.scdn.co", "mosaic.scdn.co", "resources.tidal.com", "coverartarchive.org", "archive.org")
+
+
+@app.post("/api/album/{aid}/cover")
+async def cover_set(aid: str, request: Request, embed: bool = True):
+    """Eigenes Cover: als cover.jpg in den Albumordner legen und auf Wunsch in die Dateien einbetten.
+    Body: das Bild selbst (image/*) oder JSON {"url": …} bzw. {"source": "mb"}."""
+    con = db.connect()
+    rows = con.execute("SELECT id, path, format FROM tracks WHERE album_id=?", (aid,)).fetchall()
+    if not rows:
+        raise HTTPException(404, "Album nicht gefunden")
+    if not all(_writable(r["path"]) for r in rows):
+        raise HTTPException(403, "Der Musikordner ist nur lesbar. Auf dem Server muss in der .env MUSIC_MODE=rw stehen.")
+    if request.headers.get("content-type", "").startswith("application/json"):
+        body = await request.json()
+        if body.get("source") == "mb":
+            p = await anyio.to_thread.run_sync(_mb_plan, aid)
+            raw = p.get("found") and await anyio.to_thread.run_sync(musicbrainz.download_cover, p["release"], p["rg"])
+            if not raw:
+                raise HTTPException(404, "Bei MusicBrainz gibt es für dieses Album kein Cover.")
+        else:
+            from urllib.parse import urlparse
+            u = urlparse(str(body.get("url") or ""))
+            if u.scheme != "https" or not (u.hostname or "").endswith(_COVER_HOSTS):
+                raise HTTPException(400, "Bildadresse nicht erlaubt")
+
+            def fetch():
+                req = urllib.request.Request(u.geturl(), headers={"User-Agent": "BulldogBeats/1.0"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.read(15_000_000)
+            raw = await anyio.to_thread.run_sync(fetch)
+    else:
+        raw = await request.body()
+    if not raw or len(raw) > 15_000_000:
+        raise HTTPException(400, "Kein Bild oder Bild zu groß")
+    from PIL import Image
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "Das ist kein lesbares Bild.")
+    img.thumbnail((1200, 1200), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90, optimize=True)
+    jpeg = buf.getvalue()
+
+    def write_all():
+        dirs = sorted({os.path.dirname(r["path"]) for r in rows})
+        for d in dirs:
+            with open(os.path.join(d, "cover.jpg"), "wb") as f:
+                f.write(jpeg)
+        errors = []
+        if embed:
+            for r in rows:
+                try:
+                    tagwrite.set_picture(r["path"], r["format"], jpeg, img.width, img.height)
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{os.path.basename(r['path'])}: {e}")
+        scanner.reread([r["path"] for r in rows])
+        return errors
+    errors = await anyio.to_thread.run_sync(write_all)
+    with db.writing() as w:
+        m = w.execute("SELECT data FROM album_mb WHERE album_id=?", (aid,)).fetchone()
+        if m:
+            d = json.loads(m[0])
+            d.pop("cover", None)
+            w.execute("UPDATE album_mb SET data=? WHERE album_id=?", (json.dumps(d, ensure_ascii=False), aid))
+    _bump_version()
+    new_id = con.execute("SELECT album_id FROM tracks WHERE id=?", (rows[0]["id"],)).fetchone()
+    return {"ok": not errors, "errors": errors, "album_id": new_id[0] if new_id else aid, "size": img.width}
+
+
+@app.get("/api/album/{aid}/related")
+def album_related(aid: str):
+    """Alben aus demselben oder einem benachbarten Ordner (CD-Boxen, Sampler mit Einzeltiteln)."""
+    con = db.connect()
+    dirs = {r[0] for r in con.execute("SELECT DISTINCT dir FROM tracks WHERE album_id=?", (aid,))}
+    if not dirs:
+        raise HTTPException(404, "Album nicht gefunden")
+    roots = {str(p).rstrip("/") for p in config.MUSIC_DIRS}
+    me = con.execute("SELECT artist FROM albums WHERE id=?", (aid,)).fetchone()
+    my_dirs = {scanner.album_dir(d) for d in dirs}
+    found = {}
+
+    def add(r, same):
+        if r["id"] not in found or same:
+            found[r["id"]] = {"id": r["id"], "title": r["title"], "artist": r["artist"], "year": r["year"],
+                              "count": r["track_count"], "folder": os.path.basename(r["d"]), "same": same}
+    q = ("SELECT a.id, a.title, a.artist, a.year, a.track_count, MIN(t.dir) AS d FROM tracks t JOIN albums a ON a.id=t.album_id "
+         "WHERE (t.dir=? OR substr(t.dir, 1, ?)=?) AND a.id<>? GROUP BY a.id")
+    for ad in my_dirs:
+        pre = ad.rstrip("/") + "/"
+        for r in con.execute(q, (ad, len(pre), pre, aid)):
+            add(r, True)
+        # Nachbarordner (z. B. "Teil 1"/"Teil 2" einer Box): nur bei gleichem Interpreten
+        # oder ähnlichem Ordnernamen, damit nicht ein ganzer Sammelordner auftaucht
+        parent = os.path.dirname(ad.rstrip("/"))
+        if parent.rstrip("/") in roots:
+            continue
+        mine = scanner.norm(os.path.basename(ad))
+        pre = parent.rstrip("/") + "/"
+        for r in con.execute(q, (parent, len(pre), pre, aid)):
+            other = scanner.norm(os.path.basename(scanner.album_dir(r["d"])))
+            common = len(os.path.commonprefix([mine, other]))
+            if (me and me["artist"] == r["artist"] and not scanner.is_various(r["artist"])) or common >= 6:
+                add(r, False)
+    return {"albums": sorted(found.values(), key=lambda x: (x["folder"], x["title"]))[:60]}
 
 
 @app.delete("/api/album/{aid}/mb")
