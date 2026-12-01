@@ -368,7 +368,7 @@ async def tags_write(request: Request):
     if done and new_id:
         # Neuer Albumname = neue Album-Nummer: Art und Kategorie mitnehmen
         with db.writing() as w:
-            for old in {r["album_id"] for r in rows} - {new_id[0]}:
+            for old in {r["album_id"] for r in rows.values()} - {new_id[0]}:
                 for table, col in (("album_kinds", "id"), ("album_cats", "album_id")):
                     w.execute(f"INSERT OR IGNORE INTO {table} SELECT ?, {'kind' if table == 'album_kinds' else 'cat_id'} FROM {table} WHERE {col}=?",
                               (new_id[0], old))
