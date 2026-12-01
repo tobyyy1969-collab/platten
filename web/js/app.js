@@ -356,6 +356,60 @@ const wikiLinks = (qDe, qEn = qDe) => `<span class="wiki-links">Bei Wikipedia na
   <a href="${wikiUrl('de', qDe)}" target="_blank" rel="noopener">Deutsch ↗</a>
   <a href="${wikiUrl('en', qEn)}" target="_blank" rel="noopener">Englisch ↗</a></span>`;
 
+// Weitere Nachschlage-Seiten (Charts und Musikdatenbanken). Seiten ohne eigene Such-Adresse
+// erreichen wir über den "Direkt zum ersten Treffer"-Sprung von DuckDuckGo.
+const enc = encodeURIComponent;
+const ddgFirst = (site, q) => `https://duckduckgo.com/?q=${enc(`\\site:${site} ${q}`)}`;
+const REF = {
+  hitparade: (a, s) => `https://hitparade.ch/search.asp?cat=${s ? 's' : 'a'}&search=${enc(s ? `${a} ${s}` : a)}`,
+  odc: (a) => `#ref-odc:${enc(a)}`,
+  chartsurfer: (q) => ddgFirst('chartsurfer.de', q),
+  ukcharts: (q) => `https://www.officialcharts.com/search/?q=${enc(q)}`,
+  billboard: (q) => ddgFirst('billboard.com', q),
+  discogs: (q, type = 'all') => `https://www.discogs.com/search/?q=${enc(q)}&type=${type}`,
+  allmusic: (q, kind = 'all') => `https://www.allmusic.com/search/${kind}/${enc(q)}`,
+  lastfm: (a) => `https://www.last.fm/de/music/${enc(a).replace(/%20/g, '+')}`,
+  setlist: (a) => `https://www.setlist.fm/search?query=${enc(a)}`,
+  genius: (q) => `https://genius.com/search?q=${enc(q)}`,
+};
+const refA = (href, label) => href.startsWith('#ref-')
+  ? `<a href="${href}" data-ref-post>${label} ↗</a>`
+  : `<a href="${href}" target="_blank" rel="noopener">${label} ↗</a>`;
+const refLinks = (groups) => `<div class="ref-links">${groups.map(([title, links]) =>
+  `<div class="ref-group"><span class="ref-title">${title}</span>${links.map(([h, l]) => refA(h, l)).join('')}</div>`).join('')}</div>`;
+const artistRefs = (name) => refLinks([
+  ['Charts', [[REF.odc(name), 'Offizielle Charts DE'], [REF.hitparade(name), 'Hitparade.ch'], [REF.chartsurfer(name), 'Chartsurfer'],
+    [REF.ukcharts(name), 'Official Charts UK'], [REF.billboard(name), 'Billboard']]],
+  ['Mehr Infos', [[REF.discogs(name, 'artist'), 'Discogs'], [REF.allmusic(name, 'artists'), 'AllMusic'], [REF.lastfm(name), 'Last.fm'],
+    [REF.setlist(name), 'setlist.fm']]],
+]);
+const albumRefs = (artist, title) => {
+  const q = artist && !isVA(artist) ? `${artist} ${title}` : title;
+  const main = artist && !isVA(artist) ? artist : title;
+  return refLinks([
+    ['Charts', [[REF.odc(main), 'Offizielle Charts DE'], [REF.hitparade(main), 'Hitparade.ch'], [REF.chartsurfer(q), 'Chartsurfer'],
+      [REF.ukcharts(title), 'Official Charts UK'], [REF.billboard(q), 'Billboard']]],
+    ['Mehr Infos', [[REF.discogs(q, 'release'), 'Discogs'], [REF.allmusic(q, 'albums'), 'AllMusic']]],
+  ]);
+};
+const songRefs = (artist, title) => refLinks([
+  ['Charts', [[REF.odc(artist), 'Offizielle Charts DE'], [REF.hitparade(artist, title), 'Hitparade.ch'], [REF.chartsurfer(`${artist} ${title}`), 'Chartsurfer'],
+    [REF.ukcharts(title), 'Official Charts UK'], [REF.billboard(`${artist} ${title}`), 'Billboard']]],
+  ['Mehr Infos', [[REF.genius(`${artist} ${title}`), 'Genius (Liedtext)'], [REF.discogs(`${artist} ${title}`), 'Discogs']]],
+]);
+// offiziellecharts.de sucht nur per Formular (POST): unsichtbares Formular in neuem Tab abschicken
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-ref-post]');
+  if (!a) return;
+  e.preventDefault();
+  const name = decodeURIComponent(a.getAttribute('href').slice('#ref-odc:'.length));
+  const f = document.createElement('form');
+  f.method = 'POST'; f.action = 'https://www.offiziellecharts.de/suche'; f.target = '_blank'; f.rel = 'noopener';
+  const i = document.createElement('input');
+  i.type = 'hidden'; i.name = 'artist_search'; i.value = name;
+  f.appendChild(i); document.body.appendChild(f); f.submit(); f.remove();
+}, true);
+
 /** Interpreten als Verweise auf ihre Seite (mehrere, mit Komma getrennt, einzeln). */
 const artistLinks = (names) => String(names || '').split(', ').filter(Boolean)
   .map((n) => `<span class="alink" role="link" tabindex="0" data-artist="${esc(n)}">${esc(n)}</span>`).join(', ');
@@ -541,7 +595,7 @@ async function viewAlbum(r) {
           ${spotifyLine()}
           ${tidalLine()}
         </div>
-        <div class="box about"><h3>Über das Album</h3>${a.label ? `<p>Label: ${esc(a.label)}</p>` : ''}<div class="mb-info" id="album-mb"></div>${wikiLinks(wikiQ + ' Album', wikiQ + ' album')}</div>
+        <div class="box about"><h3>Über das Album</h3>${a.label ? `<p>Label: ${esc(a.label)}</p>` : ''}<div class="mb-info" id="album-mb"></div>${wikiLinks(wikiQ + ' Album', wikiQ + ' album')}${albumRefs(a.artist, a.title)}</div>
       </aside>
     </div>`;
     albumMb(a);
@@ -617,6 +671,7 @@ async function viewArtist(r) {
       </div>
     </div>
     <div id="artist-bio"></div>
+    <section class="box refs-box"><h3>Charts und weitere Infos</h3>${artistRefs(d.name)}</section>
     <section class="stack" style="gap:14px"><h2 class="section">Alben</h2>
       ${all.length ? `<div class="grid">${all.map((a) => albumTile(a, a.year || '')).join('')}</div>` : '<p class="muted">Keine Alben in deiner Sammlung.</p>'}</section>
     ${d.appearances.length ? `<section class="stack" style="gap:14px"><h2 class="section">Auf Samplern und anderen Alben</h2>
@@ -1285,7 +1340,7 @@ function viewPlayer(r) {
         <span class="qt"><b>${esc(q.title)}</b><span>${artistLinks(q.artist)} · ${esc(q.album || '')}</span></span>
         <span class="badge ${esc(q.format)}">${esc(q.format)}</span><span class="muted">${fmtTime(q.duration)}</span></button>`).join('')}</div>`,
     info: () => `<div class="stack" style="gap:12px;max-width:620px"><p style="margin:0;line-height:1.6">${esc(t.title)} von ${esc(t.artist)}${t.album ? `, aus „${esc(t.album)}“` : ''}${t.year ? ` (${t.year})` : ''}.</p>
-      ${wikiLinks(`${t.title} ${t.artist}`)}</div>`,
+      ${wikiLinks(`${t.title} ${t.artist}`)}${songRefs(t.artist, t.title)}</div>`,
   };
   const where = t.source === 'spotify'
     ? `${spotify.playbackMode() === 'connect' ? `<button class="link" data-device>${esc(spotifyTarget())}</button>` : esc(spotifyTarget())}`

@@ -379,6 +379,12 @@ button.link { color: var(--accent); font-weight: 600; text-align: left; }
 .tminus:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .track:hover .tbtns .tmenu, .tbtns .tmenu:focus-visible { opacity: 1; }
 .wiki-links { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; color: var(--text-2); }
+.ref-links { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; font-size: 14px; }
+.ref-group { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--text-2); }
+.ref-title { color: var(--text-3, var(--text-2)); font-weight: 600; min-width: 84px; }
+.refs-box { max-width: 860px; align-self: center; width: 100%; }
+.refs-box .ref-links { margin-top: 4px; }
+.about .ref-title { flex-basis: 100%; font-weight: 400; }
 
 .artist-meta:empty { display: none; }
 .bio { max-width: 860px; align-self: center; width: 100%; }
