@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 -- Von Jürgen gesetzte Art eines Albums (solo, sampler, soundtrack); gilt auch für Spotify-Alben (sp:…).
 CREATE TABLE IF NOT EXISTS album_kinds(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
 
+-- Eigene Unterkategorien (z. B. "Bravo Hits" unter Sampler) und welches Album dazu gehört
+CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL, parent TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS album_cats(album_id TEXT PRIMARY KEY, cat_id INTEGER NOT NULL);
+
 -- MusicBrainz/Wikipedia/ListenBrainz-Antworten (nur App-Datenbank, nie in die Dateien)
 CREATE TABLE IF NOT EXISTS mb_cache(key TEXT PRIMARY KEY, data TEXT, fetched REAL);
 

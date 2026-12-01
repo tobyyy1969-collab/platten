@@ -51,8 +51,32 @@ function sheet(title, html, bind) {
 const KIND_VIEWS = { solo: 'solo', sampler: 'sampler', soundtracks: 'soundtrack' };
 const KIND_TITLE = { solo: 'Solo-Alben', sampler: 'Sampler', soundtracks: 'Soundtracks' };
 const KIND_LABEL = { solo: 'Album', sampler: 'Sampler', soundtrack: 'Soundtrack', single: 'Einzeltitel' };
-const LIB_VIEWS = ['alben', 'interpreten', 'jahre', ...Object.keys(KIND_VIEWS)];
-const ALBUM_VIEWS = ['alben', ...Object.keys(KIND_VIEWS)];
+const LIB_VIEWS = ['alben', 'interpreten', 'jahre', 'kat', ...Object.keys(KIND_VIEWS)];
+const ALBUM_VIEWS = ['alben', 'kat', ...Object.keys(KIND_VIEWS)];
+const PARENT_VIEW = { solo: 'solo', sampler: 'sampler', soundtrack: 'soundtracks' };
+let cats = [], catOf = {};
+const catById = (id) => cats.find((c) => String(c.id) === String(id));
+async function loadCats() {
+  const d = await api.categories().catch(() => null);
+  if (!d) return;
+  cats = d.cats; catOf = d.albums;
+  renderNavCats();
+}
+/** Eigene Unterkategorien in der Seitenleiste unter Solo-Alben, Sampler, Soundtracks. */
+function renderNavCats() {
+  $$('.nav-link.cat').forEach((a) => a.remove());
+  for (const [kind, view] of Object.entries(PARENT_VIEW)) {
+    let after = $(`.nav-link[data-nav="${view}"]`);
+    if (!after) continue;
+    for (const c of cats.filter((x) => x.parent === kind)) {
+      const a = document.createElement('a');
+      a.className = 'nav-link sub cat'; a.href = `#/kat/${c.id}`; a.dataset.nav = `kat:${c.id}`; a.textContent = c.name;
+      after.after(a); after = a;
+    }
+  }
+  const r = parseHash();
+  $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (r.view === 'kat' ? `kat:${r.arg}` : r.view)));
+}
 const SOUNDTRACK = /soundtrack|filmmusik|\bo\.?s\.?t\b|original (motion picture|score|film|cast|tv|television)|music from (and inspired by )?(the )?(motion picture|film|movie|series|tv)|\bscore\b|musical/i;
 let kindOver = {}, kindsLoaded = false;
 const spKind = (a) => (SOUNDTRACK.test(a.title) ? 'soundtrack' : a.compilation || isVA(a.artist) ? 'sampler' : 'solo');
@@ -78,14 +102,14 @@ function merge() {
       byKey.set(k, c);
     }
   }
-  for (const a of out) a.kind = kindOver[a.id] || (a.id.startsWith('sp:') ? spKind(a) : a.kind || 'solo');
+  for (const a of out) { a.kind = kindOver[a.id] || (a.id.startsWith('sp:') ? spKind(a) : a.kind || 'solo'); a.cat = catOf[a.id] || null; }
   lib.albums = out;
   lib.byId = new Map(out.map((a) => [a.id, a]));
   lib.byKey = byKey;
 }
 
 async function loadLibrary() {
-  if (!kindsLoaded) { kindOver = await api.kinds().catch(() => ({})); kindsLoaded = true; }
+  if (!kindsLoaded) { [kindOver] = await Promise.all([api.kinds().catch(() => ({})), loadCats()]); kindsLoaded = true; }
   const d = await api.albums();
   if (d.version === lib.version) return false;
   lib.version = d.version;
@@ -97,9 +121,10 @@ async function loadLibrary() {
 
 const formatsInLibrary = () => ['FLAC', 'MP3', 'Spotify'].filter((f) => lib.albums.some((a) => a.formats.includes(f)));
 
-function filtered(kind) {
+function filtered(kind, cat) {
   const f = formatsInLibrary().includes(prefs.filter) ? prefs.filter : 'Alle';
   const list = f === 'Alle' ? lib.albums : lib.albums.filter((a) => a.formats.includes(f));
+  if (cat) return list.filter((a) => String(a.cat) === String(cat));
   return kind ? list.filter((a) => a.kind === kind) : list;
 }
 
@@ -154,13 +179,13 @@ async function route() {
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
   const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
-  const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste'].includes(r.view) ? 'playlists' : r.view;
+  const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
-  const tab = { alben: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', offline: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', offline: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -174,20 +199,24 @@ async function route() {
 
 // ---------------------------------------------------------------- Übersicht (Alben, Interpreten, Jahre)
 
-function libraryHeader(view) {
+function libraryHeader(view, arg) {
   const tabs = [['alben', 'Alben'], ['interpreten', 'Interpreten'], ['jahre', 'Jahre']];
   const albumView = ALBUM_VIEWS.includes(view);
-  const kindChips = albumView ? `<div class="chips"><span class="label">Art:</span>${[['alben', 'Alle'], ...Object.entries(KIND_TITLE)].map(([k, l]) => `<button class="chip" data-go="#/${k}" aria-pressed="${view === k}">${l}</button>`).join('')}</div>` : '';
+  const cat = view === 'kat' ? catById(arg) : null;
+  const parentView = cat ? PARENT_VIEW[cat.parent] : view;
+  const kindChips = albumView ? `<div class="chips"><span class="label">Art:</span>${[['alben', 'Alle'], ...Object.entries(KIND_TITLE)].map(([k, l]) => `<button class="chip" data-go="#/${k}" aria-pressed="${parentView === k}">${l}</button>`).join('')}</div>` : '';
+  const subs = KIND_VIEWS[parentView] ? cats.filter((c) => c.parent === KIND_VIEWS[parentView]) : [];
+  const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Alle</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}</div>` : '';
   const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${prefs.sort === k}">${s.label}</button>`).join('')}</div>` : '';
   const fs = formatsInLibrary();
   const active = fs.includes(prefs.filter) ? prefs.filter : 'Alle';
   const filters = fs.length > 1 ? `<div class="chips"><span class="label">Quelle:</span>${['Alle', ...fs].map((f) => `<button class="chip" data-filter="${f}" aria-pressed="${active === f}">${f}</button>`).join('')}</div>` : '';
   return `<div class="stack" style="gap:16px;margin-bottom:24px">
     <div class="row" style="gap:24px;align-items:flex-end">
-      <h1 class="page">${mobile() ? 'Bibliothek' : KIND_TITLE[view] || tabs.find((t) => t[0] === view)?.[1] || 'Alben'}</h1>
+      <h1 class="page">${mobile() ? 'Bibliothek' : cat ? esc(cat.name) : KIND_TITLE[view] || tabs.find((t) => t[0] === view)?.[1] || 'Alben'}</h1>
       <div class="seg" role="group" aria-label="Ansicht">${tabs.map(([k, l]) => `<button data-go="#/${k}" aria-pressed="${view === k || (k === 'alben' && albumView)}">${l}</button>`).join('')}</div>
     </div>
-    ${kindChips}
+    ${kindChips}${catChips}
     <div class="row" style="gap:18px">${sortChips}${filters}</div>
   </div>`;
 }
@@ -233,20 +262,92 @@ function trackMenu(t) {
 }
 
 function kindDialog(a, done) {
-  const cur = kindOver[a.id] || '';
-  const opts = [['solo', 'Solo-Album', 'Ein Album eines Interpreten'], ['sampler', 'Sampler', 'Zusammenstellung verschiedener Interpreten'],
-    ['soundtrack', 'Soundtrack', 'Musik aus Film, Serie oder Musical'], ['', 'Automatisch erkennen', 'BulldogBeats entscheidet selbst']];
-  sheet('Art des Albums', opts.map(([k, l, d]) => `<button class="sheet-item" data-k="${k}"><b>${l}${k === cur ? ' ✓' : ''}</b><span class="muted">${d}</span></button>`).join(''), (el) => {
+  const curKind = kindOver[a.id] || '';
+  const curCat = catOf[a.id] ? String(catOf[a.id]) : '';
+  const main = [['solo', 'Solo-Album', 'Ein Album eines Interpreten'], ['sampler', 'Sampler', 'Zusammenstellung verschiedener Interpreten'],
+    ['soundtrack', 'Soundtrack', 'Musik aus Film, Serie oder Musical']];
+  const html = main.map(([k, l, d]) => `<button class="sheet-item" data-k="${k}"><b>${l}${k === curKind && !curCat ? ' ✓' : ''}</b><span class="muted">${d}</span></button>
+      ${cats.filter((c) => c.parent === k).map((c) => `<button class="sheet-item sub" data-cat="${c.id}"><b>${esc(c.name)}${String(c.id) === curCat ? ' ✓' : ''}</b></button>`).join('')}`).join('')
+    + `<button class="sheet-item" data-k=""><b>Automatisch erkennen${!curKind ? ' ✓' : ''}</b><span class="muted">BulldogBeats entscheidet selbst</span></button>
+      <button class="sheet-item" data-new-cat><b>Neue Kategorie anlegen …</b><span class="muted">z. B. eine eigene Reihe unter Sampler</span></button>
+      ${cats.length ? '<button class="sheet-item" data-manage-cats><b>Kategorien umbenennen oder löschen …</b></button>' : ''}`;
+  const finish = async (label) => {
+    memory.clear();
+    merge();
+    done();
+    toast(`„${a.title}“ steht jetzt unter ${label}.`);
+  };
+  sheet('Art des Albums', html, (el) => {
     $$('[data-k]', el).forEach((b) => b.addEventListener('click', async () => {
       closeSheet();
       try { await api.setKind(a.id, b.dataset.k); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
       if (b.dataset.k) kindOver[a.id] = b.dataset.k; else delete kindOver[a.id];
-      memory.clear();
+      delete catOf[a.id];
+      if (!b.dataset.k) { const d = await api.album(a.id).catch(() => null); if (d) { const x = lib.local.find((y) => y.id === a.id); if (x) x.kind = d.kind; } }
       merge();
-      if (!b.dataset.k) { const d = await api.album(a.id).catch(() => null); if (d) { const x = lib.byId.get(a.id); if (x && !a.id.startsWith('sp:')) x.kind = d.kind; } }
-      done();
-      toast(`„${a.title}“ steht jetzt unter ${{ solo: 'Solo-Alben', sampler: 'Sampler', soundtrack: 'Soundtracks' }[lib.byId.get(a.id)?.kind] || 'Alben'}.`);
+      finish({ solo: 'Solo-Alben', sampler: 'Sampler', soundtrack: 'Soundtracks' }[lib.byId.get(a.id)?.kind] || 'Alben');
     }));
+    $$('[data-cat]', el).forEach((b) => b.addEventListener('click', async () => {
+      closeSheet();
+      const c = catById(b.dataset.cat);
+      try { await api.setCategory(a.id, c.id); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
+      catOf[a.id] = c.id; kindOver[a.id] = c.parent;
+      finish(`„${c.name}“`);
+    }));
+    el.querySelector('[data-new-cat]').onclick = () => newCatDialog(a, done);
+    el.querySelector('[data-manage-cats]')?.addEventListener('click', () => manageCatsDialog());
+  });
+}
+
+function newCatDialog(a, done) {
+  sheet('Neue Kategorie', `<div class="stack cat-form" style="gap:12px">
+      <label class="stack" style="gap:4px"><span class="muted" style="font-size:12.5px;font-weight:600">Name</span><input id="cat-name" placeholder="z. B. Kuschelrock" autocomplete="off"></label>
+      <div class="stack" style="gap:4px"><span class="muted" style="font-size:12.5px;font-weight:600">Gehört zu</span>
+        <div class="seg" role="group">${[['solo', 'Solo-Alben'], ['sampler', 'Sampler'], ['soundtrack', 'Soundtracks']].map(([k, l]) => `<button data-par="${k}" aria-pressed="${k === (lib.byId.get(a?.id)?.kind || 'sampler')}">${l}</button>`).join('')}</div></div>
+      <button class="btn primary" data-save>${a ? 'Anlegen und dieses Album zuordnen' : 'Anlegen'}</button>
+    </div>`, (el) => {
+    const inp = el.querySelector('#cat-name');
+    inp.focus();
+    $$('[data-par]', el).forEach((b) => { b.onclick = () => $$('[data-par]', el).forEach((x) => x.setAttribute('aria-pressed', x === b)); });
+    const save = async () => {
+      const name = inp.value.trim();
+      if (!name) return inp.focus();
+      const parent = el.querySelector('[data-par][aria-pressed="true"]').dataset.par;
+      try {
+        const c = await api.addCategory(name, parent);
+        cats.push(c);
+        if (a) { await api.setCategory(a.id, c.id); catOf[a.id] = c.id; kindOver[a.id] = parent; }
+        renderNavCats();
+        closeSheet(); memory.clear(); merge(); done?.();
+        toast(a ? `Kategorie „${name}“ angelegt, „${a.title}“ steht jetzt dort.` : `Kategorie „${name}“ angelegt.`);
+      } catch (e) { toast('Das hat nicht geklappt: ' + e.message); }
+    };
+    el.querySelector('[data-save]').onclick = save;
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+  });
+}
+
+function manageCatsDialog() {
+  const parentName = { solo: 'Solo-Alben', sampler: 'Sampler', soundtrack: 'Soundtracks' };
+  sheet('Kategorien', cats.map((c) => `<div class="cat-row" data-id="${c.id}">
+      <input value="${esc(c.name)}" aria-label="Name"><span class="muted">${parentName[c.parent]}</span>
+      <button class="link" data-del>Löschen</button></div>`).join('') + '<p class="muted" style="font-size:12.5px;margin:10px 0 0">Beim Löschen bleiben die Alben erhalten, sie stehen dann wieder nur unter Solo-Alben, Sampler oder Soundtracks.</p>', (el) => {
+    $$('.cat-row', el).forEach((row) => {
+      const id = row.dataset.id;
+      const inp = row.querySelector('input');
+      inp.addEventListener('change', async () => {
+        const name = inp.value.trim();
+        if (!name) return;
+        try { await api.renameCategory(id, name); catById(id).name = name; renderNavCats(); toast('Umbenannt.'); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); }
+      });
+      row.querySelector('[data-del]').onclick = async () => {
+        try { await api.deleteCategory(id); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
+        cats = cats.filter((c) => String(c.id) !== id);
+        for (const k of Object.keys(catOf)) if (String(catOf[k]) === id) delete catOf[k];
+        row.remove(); renderNavCats(); merge(); memory.clear();
+        if (current.view === 'kat') location.hash = '#/alben';
+      };
+    });
   });
 }
 
@@ -291,10 +392,10 @@ function infiniteGrid(container, items, renderItem, initialCount) {
 async function viewLibrary(r, mem) {
   if (!lib.version) await loadLibrary();
   const view = r.view;
-  const list = filtered(KIND_VIEWS[view]);
-  const noneOfKind = lib.albums.length && KIND_VIEWS[view] && !list.length
+  const list = filtered(KIND_VIEWS[view], view === 'kat' ? r.arg : null);
+  const noneOfKind = lib.albums.length && (KIND_VIEWS[view] || view === 'kat') && !list.length
     ? `<div class="empty"><strong>Hier ist noch nichts.</strong><br>Auf jeder Albumseite kannst du oben einstellen, ob es ein Solo-Album, ein Sampler oder ein Soundtrack ist.</div>` : '';
-  content.innerHTML = libraryHeader(view) + (noneOfKind || (lib.albums.length ? '<div class="grid" id="grid"></div>' : emptyLibrary()));
+  content.innerHTML = libraryHeader(view, r.arg) + (noneOfKind || (lib.albums.length ? '<div class="grid" id="grid"></div>' : emptyLibrary()));
   bindHeader();
   if (!lib.albums.length || noneOfKind) return;
   const grid = $('#grid');
@@ -414,7 +515,7 @@ async function viewAlbum(r) {
       <div class="stack" style="gap:28px;min-width:0">
         <div class="album-head">${coverHtml(a, 600)}
           <div class="stack" style="gap:10px;min-width:0">
-            <button class="kicker kind-btn" data-act="kind" title="Art ändern">${KIND_LABEL[lib.byId.get(a.id)?.kind || a.kind] || (a.compilation ? 'Sampler' : 'Album')} <span aria-hidden="true">▾</span></button>
+            <button class="kicker kind-btn" data-act="kind" title="Art ändern">${KIND_LABEL[lib.byId.get(a.id)?.kind || a.kind] || (a.compilation ? 'Sampler' : 'Album')}${catById(catOf[a.id]) ? ` · ${esc(catById(catOf[a.id]).name)}` : ''} <span aria-hidden="true">▾</span></button>
             <h1 class="album-title">${esc(a.title)}</h1>
             ${a.artist === VA ? `<span class="album-artist">${VA}</span>` : `<a class="album-artist" href="#/interpret/${encodeURIComponent(a.artist)}">${esc(a.artists || a.artist)}</a>`}
             <span class="muted">${[a.year, a.genre, `${tracks.length} Titel`, fmtDuration(tracks.reduce((s, t) => s + (t.duration || 0), 0))].filter(Boolean).map(esc).join(' · ')}</span>

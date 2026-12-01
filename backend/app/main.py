@@ -137,6 +137,74 @@ def kinds():
     return {r[0]: r[1] for r in db.connect().execute("SELECT id, kind FROM album_kinds")}
 
 
+_DEFAULT_CATS = [("Solo Deutsch", "solo"), ("Bravo Hits", "sampler"), ("So80s", "sampler"),
+                 ("Now That's What I Call Music!", "sampler")]
+
+
+def _seed_categories() -> None:
+    con = db.connect()
+    if con.execute("SELECT 1 FROM meta WHERE key='cats_seeded'").fetchone():
+        return
+    with db.writing() as w:
+        if not w.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
+            w.executemany("INSERT INTO categories(name, parent) VALUES(?,?)", _DEFAULT_CATS)
+        w.execute("INSERT OR REPLACE INTO meta VALUES('cats_seeded', '1')")
+
+
+@app.get("/api/categories")
+def categories():
+    _seed_categories()
+    con = db.connect()
+    return {"cats": [dict(r) for r in con.execute("SELECT id, name, parent FROM categories ORDER BY parent, name COLLATE NOCASE")],
+            "albums": {r[0]: r[1] for r in con.execute("SELECT album_id, cat_id FROM album_cats")}}
+
+
+@app.post("/api/categories")
+async def category_add(request: Request):
+    b = await request.json()
+    name, parent = str(b.get("name") or "").strip()[:80], b.get("parent")
+    if not name or parent not in KINDS:
+        raise HTTPException(400, "Name und Art angeben")
+    with db.writing() as w:
+        cur = w.execute("INSERT INTO categories(name, parent) VALUES(?,?)", (name, parent))
+        cid = cur.lastrowid
+    return {"id": cid, "name": name, "parent": parent}
+
+
+@app.put("/api/categories/{cid}")
+async def category_rename(cid: int, request: Request):
+    name = str((await request.json()).get("name") or "").strip()[:80]
+    if not name:
+        raise HTTPException(400, "Name fehlt")
+    with db.writing() as w:
+        w.execute("UPDATE categories SET name=? WHERE id=?", (name, cid))
+    return {"ok": True}
+
+
+@app.delete("/api/categories/{cid}")
+def category_delete(cid: int):
+    """Kategorie löschen. Die Alben bleiben, sie stehen danach wieder nur unter der Hauptart."""
+    with db.writing() as w:
+        w.execute("DELETE FROM album_cats WHERE cat_id=?", (cid,))
+        w.execute("DELETE FROM categories WHERE id=?", (cid,))
+    return {"ok": True}
+
+
+@app.put("/api/album/{aid}/category")
+def album_category(aid: str, cat: int | None = None):
+    """Album einer Unterkategorie zuordnen (setzt auch die passende Art), ohne cat: Zuordnung entfernen."""
+    with db.writing() as w:
+        if cat is None:
+            w.execute("DELETE FROM album_cats WHERE album_id=?", (aid,))
+            return {"id": aid, "cat": None}
+        c = w.execute("SELECT parent FROM categories WHERE id=?", (cat,)).fetchone()
+        if not c:
+            raise HTTPException(404, "Kategorie gibt es nicht")
+        w.execute("INSERT OR REPLACE INTO album_cats VALUES(?,?)", (aid, cat))
+        w.execute("INSERT OR REPLACE INTO album_kinds VALUES(?,?)", (aid, c[0]))
+    return {"id": aid, "cat": cat, "kind": c[0]}
+
+
 @app.put("/api/kinds/{aid}")
 def set_kind(aid: str, kind: str = ""):
     with db.writing() as w:
@@ -144,6 +212,8 @@ def set_kind(aid: str, kind: str = ""):
             w.execute("INSERT OR REPLACE INTO album_kinds VALUES(?,?)", (aid, kind))
         else:
             w.execute("DELETE FROM album_kinds WHERE id=?", (aid,))
+        # Eine Unterkategorie gehört zu genau einer Art: beim Wechsel der Art fällt sie weg
+        w.execute("DELETE FROM album_cats WHERE album_id=?", (aid,))
     return {"id": aid, "kind": kind if kind in KINDS else None}
 
 
@@ -293,6 +363,13 @@ async def tags_write(request: Request):
                     w.execute("UPDATE album_mb SET data=? WHERE album_id=?", (json.dumps(d, ensure_ascii=False), aid))
         _bump_version()
     new_id = con.execute("SELECT album_id FROM tracks WHERE id=?", (next(iter(wanted)),)).fetchone()
+    if done and new_id:
+        # Neuer Albumname = neue Album-Nummer: Art und Kategorie mitnehmen
+        with db.writing() as w:
+            for old in {r["album_id"] for r in rows} - {new_id[0]}:
+                for table, col in (("album_kinds", "id"), ("album_cats", "album_id")):
+                    w.execute(f"INSERT OR IGNORE INTO {table} SELECT ?, {'kind' if table == 'album_kinds' else 'cat_id'} FROM {table} WHERE {col}=?",
+                              (new_id[0], old))
     return {"ok": not errors, "written": len(done), "errors": errors, "album_id": new_id[0] if new_id else None}
 
 
