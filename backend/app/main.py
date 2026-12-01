@@ -258,7 +258,7 @@ def _mb_plan(aid: str) -> dict:
             if i >= len(mb_tracks):
                 break
             m = mb_tracks[i]
-            fix = {"title": m["title"], "track": i + 1 if len({t["disc"] for t in trs}) <= 1 else m["pos"],
+            fix = {"title": m["title"], "track": i + 1 if len({t["disc"] for t in trs}) <= 1 else m["pos"], "disc": m.get("disc"),
                    "artist": m["artist"] if (various or (m["artist"] and scanner.norm(m["artist"]) != scanner.norm(a["artist"]))) else a["artist"]}
             fixes[str(r["id"])] = fix
             if trs is main:
@@ -273,9 +273,11 @@ def _mb_plan(aid: str) -> dict:
 
 
 @app.get("/api/album/{aid}/mb")
-def mb_preview(aid: str):
+def mb_preview(aid: str, fixes: bool = False):
+    """Vorschau. Mit fixes=1 auch die Werte je Datei (für den Tag-Editor, der sie in die Felder einträgt)."""
     p = _mb_plan(aid)
-    p.pop("fixes", None)
+    if not fixes:
+        p.pop("fixes", None)
     return p
 
 

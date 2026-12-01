@@ -470,3 +470,5 @@ label.btn { cursor: pointer; }
 .sheet-item.sub b { font-weight: 500; }
 .cat-form input, .cat-row input { width: 100%; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 15px; }
 .cat-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+
+.tag-edit input.mb-filled { background: var(--accent-soft); }

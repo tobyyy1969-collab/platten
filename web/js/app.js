@@ -1043,6 +1043,7 @@ async function viewTags(r) {
     <section class="stack" style="gap:10px">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px"><h2 class="section" style="margin:0">Titel</h2>
         <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn" data-tag-mb>Titel und Jahr von MusicBrainz eintragen</button>
           <button class="btn" data-tag-num>Nummern 1, 2, 3 … je CD</button>
           <button class="btn" data-tag-aa>Album-Interpret als Interpret</button>
         </div></div>
@@ -1151,6 +1152,35 @@ async function viewTags(r) {
   };
   root.addEventListener('input', (e) => { if (e.target.id !== 'tag-find') count(); });
   root.querySelector('[data-common="compilation"]').addEventListener('change', (e) => { e.target.dataset.touched = '1'; count(); });
+  // MusicBrainz: Werte nur in die Felder eintragen; in die Dateien kommen sie erst mit "In Dateien speichern"
+  root.querySelector('[data-tag-mb]').onclick = async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; b.textContent = 'MusicBrainz wird gefragt …';
+    try {
+      const p = await api.mbPreview(id, true);
+      if (!p.found) return toast(p.error || 'Dieses Album wurde bei MusicBrainz nicht gefunden.');
+      const set = (inp, v) => {
+        if (!inp || v === undefined || v === null || v === '' || inp.value.trim() === String(v)) return 0;
+        inp.value = v; inp.classList.add('mb-filled'); return 1;
+      };
+      let n = 0;
+      const multiDisc = new Set(Object.values(p.fixes || {}).map((f) => f.disc || 1)).size > 1;
+      $$('.tag-row[data-tid]', root).forEach((row) => {
+        const f = (p.fixes || {})[row.dataset.tid];
+        if (!f) return;
+        n += set(row.querySelector('[data-f="title"]'), f.title);
+        n += set(row.querySelector('[data-f="artist"]'), f.artist);
+        n += set(row.querySelector('[data-f="track"]'), f.track);
+        if (multiDisc) n += set(row.querySelector('[data-f="disc"]'), f.disc);
+      });
+      if (p.year) n += set(root.querySelector('[data-common="year"]'), p.year);
+      count();
+      const warn = p.count_match ? '' : ` Achtung: MusicBrainz hat ${p.count_mb} Titel, du hast ${p.count_local}. Bitte die Reihenfolge prüfen.`;
+      toast((n ? `${n} Felder von MusicBrainz eingetragen (farbig markiert). Bitte prüfen und dann „In Dateien speichern“.`
+        : 'Die Daten stimmen schon mit MusicBrainz überein.') + warn);
+    } catch (err) { toast('MusicBrainz: ' + err.message); }
+    finally { b.disabled = false; b.textContent = 'Titel und Jahr von MusicBrainz eintragen'; }
+  };
   root.querySelector('[data-tag-num]').onclick = () => {
     const per = {};
     $$('.tag-row[data-tid]', root).forEach((row) => {

@@ -85,7 +85,7 @@ export const api = {
   streamUrl: (id) => `/api/stream/${id}`,
   kinds: () => get('/api/kinds'),
   artistInfo: (name) => get(`/api/info/artist?name=${encodeURIComponent(name)}`),
-  mbPreview: (id) => get(`/api/album/${encodeURIComponent(id)}/mb`),
+  mbPreview: (id, fixes) => get(`/api/album/${encodeURIComponent(id)}/mb${fixes ? '?fixes=1' : ''}`),
   mbApply: (id, coverOnly) => fetch(`/api/album/${encodeURIComponent(id)}/mb${coverOnly ? '?titles=false&year=false' : ''}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   mbUndo: (id) => fetch(`/api/album/${encodeURIComponent(id)}/mb`, { method: 'DELETE' }).then((r) => r.json()),
   albumInfo: (artist, title) => get(`/api/info/album?${new URLSearchParams({ artist, title })}`),
