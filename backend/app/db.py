@@ -1,0 +1,109 @@
+"""SQLite-Datenbank der Bibliothek."""
+import sqlite3
+import threading
+from contextlib import contextmanager
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tracks(
+  id INTEGER PRIMARY KEY,
+  path TEXT UNIQUE NOT NULL,
+  dir TEXT NOT NULL,
+  mtime REAL, size INTEGER,
+  format TEXT, title TEXT, artist TEXT, albumartist TEXT, album TEXT,
+  album_id TEXT, disc INTEGER, track INTEGER, year INTEGER, genre TEXT,
+  duration REAL, bitrate INTEGER, samplerate INTEGER, bitdepth INTEGER,
+  compilation INTEGER DEFAULT 0, picture INTEGER DEFAULT 0, lyrics INTEGER DEFAULT 0,
+  added REAL
+);
+CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id);
+CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist);
+
+CREATE TABLE IF NOT EXISTS albums(
+  id TEXT PRIMARY KEY,
+  title TEXT, artist TEXT, year INTEGER, genre TEXT,
+  compilation INTEGER, formats TEXT, quality TEXT,
+  track_count INTEGER, duration REAL,
+  cover_path TEXT, cover_track INTEGER,
+  added REAL, kind TEXT
+);
+CREATE INDEX IF NOT EXISTS albums_artist ON albums(artist);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+  kind UNINDEXED, ref UNINDEXED, title, artist, album,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+
+-- Von Jürgen gesetzte Art eines Albums (solo, sampler, soundtrack); gilt auch für Spotify-Alben (sp:…).
+CREATE TABLE IF NOT EXISTS album_kinds(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
+
+-- Eigene Unterkategorien (z. B. "Bravo Hits" unter Sampler) und welches Album dazu gehört
+CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL, parent TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS album_cats(album_id TEXT PRIMARY KEY, cat_id INTEGER NOT NULL);
+
+-- MusicBrainz/Wikipedia/ListenBrainz-Antworten (nur App-Datenbank, nie in die Dateien)
+CREATE TABLE IF NOT EXISTS mb_cache(key TEXT PRIMARY KEY, data TEXT, fetched REAL);
+
+-- Gemeinsamer Zwischenspeicher für Antworten von Spotify und Tidal (für Mac und iPhone zusammen)
+CREATE TABLE IF NOT EXISTS shared_cache(key TEXT PRIMARY KEY, data TEXT NOT NULL, fetched REAL NOT NULL);
+
+-- Von MusicBrainz übernommene Album-Daten (Cover, Jahr, Liedtitel). Nur App-Datenbank.
+CREATE TABLE IF NOT EXISTS album_mb(album_id TEXT PRIMARY KEY, data TEXT NOT NULL, applied REAL);
+
+-- Lautheit je Datei, von ffmpeg gemessen (für Titel ohne ReplayGain-Tags). Nur App-Datenbank.
+CREATE TABLE IF NOT EXISTS loudness(path TEXT PRIMARY KEY, mtime REAL, lufs REAL, peak REAL, error TEXT, measured REAL);
+
+-- Dateien, die sich beim Einlesen nicht lesen ließen (für die Aufräumliste)
+CREATE TABLE IF NOT EXISTS bad_files(path TEXT PRIMARY KEY, error TEXT, at REAL);
+
+-- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
+CREATE TABLE IF NOT EXISTS lyrics(
+  key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,
+  de TEXT, instrumental INTEGER DEFAULT 0, fetched REAL
+);
+"""
+
+_local = threading.local()
+write_lock = threading.Lock()
+
+
+def connect() -> sqlite3.Connection:
+    con = getattr(_local, "con", None)
+    if con is None:
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(config.DATA_DIR / "bulldogbeats.db", timeout=30)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("PRAGMA foreign_keys=ON")
+        _local.con = con
+    return con
+
+
+def init() -> None:
+    con = connect()
+    con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(albums)")}
+    if "kind" not in cols:
+        con.execute("ALTER TABLE albums ADD COLUMN kind TEXT")
+    tcols = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+    for c in ("rg_tg", "rg_tp", "rg_ag", "rg_ap"):  # ReplayGain aus den Tags (dB bzw. Spitze 0..1)
+        if c not in tcols:
+            con.execute(f"ALTER TABLE tracks ADD COLUMN {c} REAL")
+    con.commit()
+
+
+@contextmanager
+def writing():
+    """Nur ein Schreibvorgang gleichzeitig (Einlesen läuft im Hintergrund)."""
+    with write_lock:
+        con = connect()
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
