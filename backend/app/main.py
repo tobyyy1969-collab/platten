@@ -18,7 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, lyrics, musicbrainz, scanner, tagwrite
+from . import access, config, db, loudness, lyrics, musicbrainz, scanner, tagwrite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -42,6 +42,8 @@ class _GZipExceptMedia:
 
 
 app.add_middleware(_GZipExceptMedia)
+app.add_middleware(access.FunnelGate)
+access.routes(app)
 
 MIME = {"FLAC": "audio/flac", "MP3": "audio/mpeg"}
 COVER_SIZES = (120, 300, 600, 1200)
@@ -64,6 +66,8 @@ def startup() -> None:
         threading.Thread(target=_scan_loop, daemon=True, name="scan").start()
     if os.environ.get("BB_NO_PREFETCH") != "1":
         threading.Thread(target=musicbrainz.prefetch_loop, daemon=True, name="mb-prefetch").start()
+    if os.environ.get("BB_NO_LOUDNESS") != "1":
+        threading.Thread(target=loudness.loop, daemon=True, name="loudness").start()
 
 
 def _version() -> str:
@@ -106,7 +110,7 @@ def status():
     return {"scan": scanner.state, "tracks": counts, "albums": albums_by_format,
             "version": _version(), "music_dirs": [str(d) for d in config.MUSIC_DIRS],
             "spotify_client_id": config.SPOTIFY_CLIENT_ID, "tidal_client_id": config.TIDAL_CLIENT_ID,
-            "mb_prefetch": musicbrainz.prefetch_state}
+            "mb_prefetch": musicbrainz.prefetch_state, "loudness": loudness.state}
 
 
 @app.post("/api/scan")
@@ -528,8 +532,9 @@ def get_translation(artist: str, title: str):
     return lyrics.translate(artist, title)
 
 
-def _track_out(r) -> dict:
-    return {"id": r["id"], "title": r["title"], "artist": r["artist"], "album": r["album"],
+def _track_out(r, gains: dict | None = None) -> dict:
+    g = (gains or {}).get(r["id"])
+    return {"rg": g, "id": r["id"], "title": r["title"], "artist": r["artist"], "album": r["album"],
             "album_id": r["album_id"], "disc": r["disc"], "track": r["track"], "format": r["format"],
             "duration": r["duration"], "bitrate": r["bitrate"], "samplerate": r["samplerate"],
             "bitdepth": r["bitdepth"], "year": r["year"], "disc_name": scanner.disc_label(r["dir"])}
@@ -546,8 +551,9 @@ def album(aid: str):
         (aid,)).fetchall()
     ov = _mb_over(aid).get(aid) or {}
     sources: dict[str, list] = {}
+    gains = loudness.gains(rows)
     for r in rows:
-        t = _track_out(r)
+        t = _track_out(r, gains)
         fix = (ov.get("tracks") or {}).get(str(r["id"]))
         if fix:
             t.update({k: v for k, v in fix.items() if v})
@@ -590,7 +596,8 @@ def search(q: str, limit: int = 60):
     if track_ids:
         rows = {r["id"]: r for r in con.execute(
             f"SELECT * FROM tracks WHERE id IN ({','.join('?' * len(track_ids))})", track_ids)}
-        tracks_out = [_track_out(rows[i]) for i in track_ids if i in rows]
+        gains = loudness.gains(rows.values(), album=False)  # nur Treffer, nicht das ganze Album
+        tracks_out = [_track_out(rows[i], gains) for i in track_ids if i in rows]
     return {"albums": albums_out, "tracks": tracks_out}
 
 
@@ -692,6 +699,74 @@ def stream(tid: int, request: Request):
     if request.method == "HEAD":
         return Response(status_code=code, headers=headers, media_type=mime)
     return StreamingResponse(_file_range(path, start, end), status_code=code, headers=headers, media_type=mime)
+
+
+# ---------------------------------------------------------------- Aufräumliste
+
+_DUP_SUFFIX = re.compile(r"\s*[\(\[]\s*\d+\s*[\)\]]$|\s+(?:copy|kopie)(?:\s*\d+)?$", re.I)
+
+
+@app.get("/api/cleanup")
+def cleanup():
+    """Alben ohne Cover, ohne Jahr, mögliche Duplikate und Dateien, die sich nicht lesen lassen."""
+    con = db.connect()
+    ov = _mb_over()
+    all_albums = con.execute("SELECT * FROM albums").fetchall()
+    albums = [r for r in all_albums if (r["kind"] or "") != "single"]
+    brief = lambda r, **kw: {"id": r["id"], "title": r["title"], "artist": r["artist"], "year": (ov.get(r["id"]) or {}).get("year") or r["year"],
+                             "formats": (r["formats"] or "").split(","), "tracks": r["track_count"], **kw}
+    no_cover = [brief(r) for r in albums if not (r["cover_path"] or r["cover_track"] or (ov.get(r["id"]) or {}).get("cover"))]
+    no_year = [brief(r) for r in albums if not (r["year"] or (ov.get(r["id"]) or {}).get("year"))]
+
+    # Duplikate 1: dasselbe Album unter leicht anderem Namen (z. B. "Kaiser, Roland" / "Roland Kaiser")
+    loose = lambda s: " ".join(sorted(scanner.norm(s).split()))
+    by_key: dict[tuple, list] = {}
+    for r in albums:
+        by_key.setdefault((loose(r["artist"]), loose(r["title"])), []).append(r)
+    dup_albums = [[brief(r) for r in g] for g in by_key.values() if len(g) > 1]
+
+    # Duplikate 2: Titel doppelt im selben Album (gleiche CD, gleicher Titel, gleiches Format)
+    seen: dict[tuple, list] = {}
+    for t in con.execute("SELECT id, path, album_id, format, disc, track, title, artist FROM tracks WHERE album_id IS NOT NULL"):
+        title = _DUP_SUFFIX.sub("", scanner.norm(t["title"]))
+        seen.setdefault((t["album_id"], t["format"], t["disc"] or 1, title, scanner.norm(t["artist"])), []).append(t)
+    names = {r["id"]: r for r in all_albums}
+    dup_tracks: dict[str, dict] = {}
+    for (aid, fmt, disc, _, _a), ts in seen.items():
+        if len(ts) < 2 or aid not in names or names[aid]["kind"] == "single":
+            continue
+        entry = dup_tracks.setdefault(aid, brief(names[aid], files=[]))
+        entry["files"].append([{"id": t["id"], "title": t["title"], "track": t["track"], "disc": disc, "format": fmt,
+                                "file": os.path.basename(t["path"])} for t in ts])
+
+    # Nicht lesbar: Tags kaputt (beim Einlesen) oder Ton kaputt (beim Messen der Lautheit)
+    album_of = {t["path"]: t["album_id"] for t in con.execute("SELECT path, album_id FROM tracks")}
+    roots = [str(d).rstrip("/") + "/" for d in config.MUSIC_DIRS]
+
+    def rel(p: str) -> str:
+        return next((p[len(r):] for r in roots if p.startswith(r)), p)
+
+    bad = [{"file": rel(r["path"]), "error": r["error"], "album_id": album_of.get(r["path"]), "kind": "tags"}
+           for r in con.execute("SELECT * FROM bad_files ORDER BY path")]
+    bad += [{"file": rel(r["path"]), "error": r["error"], "album_id": album_of.get(r["path"]), "kind": "audio"}
+            for r in con.execute("SELECT * FROM loudness WHERE error IS NOT NULL ORDER BY path") if r["path"] in album_of]
+    merged_bad: dict[str, dict] = {}
+    for b in bad:  # dieselbe Datei nur einmal, Fehler zusammen
+        err = b["error"] or ""
+        for r in roots:
+            err = err.replace(r, "")
+        b["error"] = err.replace(b["file"], "").strip(" '") or "nicht lesbar"
+        m = merged_bad.setdefault(b["file"], {**b, "errors": []})
+        m["errors"].append({"kind": b["kind"], "error": b["error"]})
+    bad = list(merged_bad.values())
+    for b in bad:
+        a = names.get(b["album_id"])
+        b["album"] = f'{a["artist"]} – {a["title"]}' if a else None
+    key = lambda a: (scanner.norm(a["artist"]), scanner.norm(a["title"]))
+    return {"no_cover": sorted(no_cover, key=key), "no_year": sorted(no_year, key=key),
+            "dup_albums": sorted(dup_albums, key=lambda g: key(g[0])),
+            "dup_tracks": sorted(dup_tracks.values(), key=key), "bad_files": bad,
+            "loudness": {**loudness.state}}
 
 
 # ---------------------------------------------------------------- Oberfläche

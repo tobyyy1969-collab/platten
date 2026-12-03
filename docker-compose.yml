@@ -12,6 +12,8 @@ services:
       RESCAN_HOURS: ${RESCAN_HOURS:-6}
       SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
       TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
+      # Passwort für den Zugang von unterwegs (Tailscale Funnel). Zu Hause nie nötig.
+      ZUGANG_PASSWORT: ${ZUGANG_PASSWORT:-}
     volumes:
       # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
       - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}

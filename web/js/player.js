@@ -1,12 +1,30 @@
 // Wiedergabe: eigene Dateien im Browser (<audio>), Spotify-Titel über Spotify
 // (Browser-Player am Mac, Spotify Connect am iPhone). Eine gemeinsame Warteschlange.
+//
+// Eigene Dateien laufen über zwei <audio>-Elemente („Decks“), damit beim Überblenden der
+// nächste Titel schon einsetzt, während der alte ausklingt. Lautstärkeangleich (ReplayGain)
+// und Überblenden gehen über Web Audio. Auf dem iPhone geht das nicht: Safari hält dort
+// Web-Audio-Wiedergabe bei gesperrtem Bildschirm an und lässt die Lautstärke nicht ändern.
 import { api, store } from './lib.js';
 import * as spotify from './spotify.js';
+
+export const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+export const soundSupported = !IOS && !!(window.AudioContext || window.webkitAudioContext);
+/** Für Titel ohne Messwert (noch nicht gemessen): typische heutige CD liegt etwa 7 dB über dem Bezug. */
+const UNKNOWN_GAIN = -7;
 
 export class Player extends EventTarget {
   constructor(audio) {
     super();
     this.audio = audio;
+    const b = audio.cloneNode();
+    b.removeAttribute('id');
+    audio.after(b);
+    this.decks = [audio, b];
+    this.fadeOut = null;   // Deck, das gerade ausklingt
+    this.preloaded = null; // Titel-ID, die im zweiten Deck schon lädt
+    this.ctx = null;
+    this.sound = { rg: store.get('rg', 'auto'), pre: store.get('rgPre', 0), xf: store.get('xfade', 0), xfAlbum: store.get('xfAlbum', false) };
     this.queue = [];      // Titel-Objekte
     this.order = [];      // Abspielreihenfolge (Indizes in queue)
     this.pos = -1;        // Position in order
@@ -15,15 +33,19 @@ export class Player extends EventTarget {
     this.engine = 'local';
     this.sp = { pos: 0, dur: 0, paused: true };
     this.spTimer = null;
-    this.audio.volume = store.get('volume', 1);
+    this.vol = store.get('volume', 1);
+    audio.volume = this.vol;
 
     const emit = (type) => this.dispatchEvent(new Event(type));
-    this.audio.addEventListener('timeupdate', () => emit('time'));
-    this.audio.addEventListener('durationchange', () => emit('time'));
-    this.audio.addEventListener('play', () => emit('state'));
-    this.audio.addEventListener('pause', () => emit('state'));
-    this.audio.addEventListener('ended', () => this.onEnded());
-    this.audio.addEventListener('error', () => this.onAudioError());
+    for (const el of this.decks) {
+      const mine = (fn) => (e) => { if (e.target === this.audio) fn(e); };
+      el.addEventListener('timeupdate', mine(() => { emit('time'); this.checkCrossfade(); }));
+      el.addEventListener('durationchange', mine(() => emit('time')));
+      el.addEventListener('play', mine(() => emit('state')));
+      el.addEventListener('pause', mine(() => emit('state')));
+      el.addEventListener('ended', mine(() => this.onEnded()));
+      el.addEventListener('error', mine(() => this.onAudioError()));
+    }
 
     spotify.on((ev) => {
       if (this.engine !== 'spotify') return;
@@ -120,6 +142,12 @@ export class Player extends EventTarget {
   load(autoplay) {
     const t = this.current;
     if (!t) return;
+    this.stopFade();
+    if (this.preloaded !== t.id && this.other.getAttribute('src')) {
+      this.other.removeAttribute('src');
+      this.other.load();
+      this.preloaded = null;
+    }
     if (t.source === 'spotify') {
       this.audio.pause();
       this.audio.removeAttribute('src');
@@ -134,7 +162,7 @@ export class Player extends EventTarget {
           uris.push(n.uri);
         }
       }
-      spotify.play(uris, this.audio.volume).catch((e) => { this.sp.paused = true; this.fail(e.message); this.dispatchEvent(new Event('state')); });
+      spotify.play(uris, this.vol).catch((e) => { this.sp.paused = true; this.fail(e.message); this.dispatchEvent(new Event('state')); });
       this.startPolling();
     } else {
       if (this.engine === 'spotify') spotify.stop();
@@ -142,8 +170,20 @@ export class Player extends EventTarget {
       this.engine = 'local';
       this.retryFor = null;
       this.wantPlay = !!autoplay;
-      this.audio.src = api.streamUrl(t.id);
-      if (autoplay) this.audio.play().catch(() => {});
+      this.ensureAudioGraph();
+      this.setDeckGain(this.audio, this.gainFor(this.pos), 0);
+      if (this.preloaded === t.id && this.other.getAttribute('src')) {
+        // Schon im zweiten Deck geladen (Überblenden war vorbereitet): das nehmen
+        this.audio.removeAttribute('src');
+        this.audio.load();
+        this.audio = this.other;
+        this.setDeckGain(this.audio, this.gainFor(this.pos), 0);
+        this.audio.currentTime = 0;
+      } else {
+        this.audio.src = api.streamUrl(t.id);
+      }
+      this.preloaded = null;
+      if (autoplay) { this.resumeCtx(); this.audio.play().catch(() => {}); }
     }
     this.updateMediaSession();
     this.dispatchEvent(new Event('track'));
@@ -181,11 +221,11 @@ export class Player extends EventTarget {
   play() {
     if (!this.current) return;
     if (this.engine === 'spotify') { this.sp.paused = false; spotify.resume(); this.dispatchEvent(new Event('state')); }
-    else { this.wantPlay = true; this.audio.play().catch(() => {}); }
+    else { this.wantPlay = true; this.resumeCtx(); this.audio.play().catch(() => {}); }
   }
   pause() {
     if (this.engine === 'spotify') { this.sp.paused = true; spotify.pause(); this.dispatchEvent(new Event('state')); }
-    else { this.wantPlay = false; this.audio.pause(); }
+    else { this.wantPlay = false; this.stopFade(); this.audio.pause(); }
   }
   toggle() { this.playing ? this.pause() : this.play(); }
 
@@ -211,7 +251,135 @@ export class Player extends EventTarget {
   }
   seekBy(delta) { this.seekTo(Math.max(0, this.time().pos + delta)); }
   seekFraction(f) { const d = this.time().dur; if (d) this.seekTo(f * d); }
-  setVolume(v) { this.audio.volume = v; spotify.setVolume(v); store.set('volume', v); }
+  setVolume(v) {
+    this.vol = v;
+    if (this.master) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+    else this.decks.forEach((el) => { el.volume = v; });
+    spotify.setVolume(v);
+    store.set('volume', v);
+  }
+
+  // ------------------------------------------------------------ Klang: Lautstärkeangleich und Überblenden
+
+  get other() { return this.decks[0] === this.audio ? this.decks[1] : this.decks[0]; }
+
+  /** Einstellungen ändern: rg (off|track|album|auto), pre (dB), xf (Sekunden), xfAlbum (auch im selben Album). */
+  setSound(changes) {
+    Object.assign(this.sound, changes);
+    store.set('rg', this.sound.rg); store.set('rgPre', this.sound.pre);
+    store.set('xfade', this.sound.xf); store.set('xfAlbum', this.sound.xfAlbum);
+    if (this.engine === 'local' && this.current) {
+      this.ensureAudioGraph();
+      this.setDeckGain(this.audio, this.gainFor(this.pos), 0.3);
+    }
+  }
+
+  /** Web Audio erst einschalten, wenn es gebraucht wird (und nie auf dem iPhone). */
+  ensureAudioGraph() {
+    if (this.ctx || !soundSupported || (this.sound.rg === 'off' && !this.sound.xf)) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    this.ctx = new AC();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.vol;
+    this.master.connect(this.ctx.destination);
+    this.gains = new Map();
+    for (const el of this.decks) {
+      el.volume = 1;
+      const g = this.ctx.createGain();
+      this.ctx.createMediaElementSource(el).connect(g);
+      g.connect(this.master);
+      this.gains.set(el, g);
+    }
+  }
+
+  resumeCtx() { if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); }
+
+  /** Verstärkung (linear) für den Titel an Position `orderPos` der Abspielreihenfolge. */
+  gainFor(orderPos) {
+    const t = this.queue[this.order[orderPos]];
+    const mode = this.sound.rg;
+    if (!t || mode === 'off' || t.source === 'spotify') return 1;
+    const rg = t.rg || {};
+    let useAlbum = mode === 'album';
+    if (mode === 'auto') {
+      // Album-Wert, wenn davor oder danach ein Titel desselben Albums läuft (Album am Stück)
+      const near = [orderPos - 1, orderPos + 1].map((k) => this.queue[this.order[k]]).filter(Boolean);
+      useAlbum = near.some((n) => n.album_id && n.album_id === t.album_id);
+    }
+    let db = useAlbum ? (rg.ag ?? rg.tg) : (rg.tg ?? rg.ag);
+    const peak = useAlbum ? (rg.ap ?? rg.tp) : (rg.tp ?? rg.ap);
+    if (db == null) db = UNKNOWN_GAIN;
+    db += Number(this.sound.pre) || 0;
+    if (peak) db = Math.min(db, -20 * Math.log10(peak)); // nie übersteuern
+    return Math.pow(10, db / 20);
+  }
+
+  setDeckGain(el, value, seconds) {
+    const g = this.gains?.get(el);
+    if (!g) return;
+    const now = this.ctx.currentTime;
+    g.gain.cancelScheduledValues(now);
+    if (seconds) { g.gain.setValueAtTime(g.gain.value, now); g.gain.linearRampToValueAtTime(value, now + seconds); }
+    else g.gain.setValueAtTime(value, now);
+  }
+
+  /** Nächste Position in der Abspielreihenfolge, wenn der aktuelle Titel normal endet. */
+  nextPos() {
+    if (this.repeat === 'one') return -1;
+    if (this.pos < this.order.length - 1) return this.pos + 1;
+    return this.repeat === 'all' && this.order.length > 1 ? 0 : -1;
+  }
+
+  /** Läuft bei jedem timeupdate: nächsten Titel vorladen und rechtzeitig überblenden. */
+  checkCrossfade() {
+    const xf = Number(this.sound.xf) || 0;
+    if (!xf || !this.gains || this.engine !== 'local' || this.fadeOut || this.audio.paused) return;
+    const np = this.nextPos();
+    const cur = this.current, next = np >= 0 ? this.queue[this.order[np]] : null;
+    if (!cur || !next || next.source === 'spotify') return;
+    if (!this.sound.xfAlbum && cur.album_id && next.album_id === cur.album_id) return; // Alben am Stück lassen
+    const dur = this.audio.duration;
+    if (!isFinite(dur) || dur < xf * 2 + 2) return;
+    const rem = dur - this.audio.currentTime;
+    if (this.xfSkip === next.id) return; // ließ sich nicht vorladen: normal weiter
+    if (rem < xf + 15 && this.preloaded !== next.id) {
+      this.other.src = api.streamUrl(next.id);
+      this.other.preload = 'auto';
+      this.other.load();
+      this.preloaded = next.id;
+    }
+    if (rem <= xf && rem > 0.4 && this.preloaded === next.id) this.crossfade(np, rem);
+  }
+
+  crossfade(np, seconds) {
+    const old = this.audio, nu = this.other;
+    if (nu.error) { this.xfSkip = this.preloaded; this.preloaded = null; nu.removeAttribute('src'); nu.load(); return; }
+    this.fadeOut = old;
+    this.setDeckGain(nu, 0, 0);
+    nu.currentTime = 0;
+    nu.play().catch(() => {});
+    this.setDeckGain(nu, this.gainFor(np), seconds);
+    this.setDeckGain(old, 0, seconds);
+    this.audio = nu;
+    this.pos = np;
+    this.preloaded = null;
+    this.retryFor = null;
+    this.fadeTimer = setTimeout(() => this.stopFade(), seconds * 1000 + 300);
+    this.updateMediaSession();
+    this.dispatchEvent(new Event('track'));
+    this.dispatchEvent(new Event('state'));
+  }
+
+  /** Ausklingendes Deck sofort beenden (bei Pause, Titelwechsel oder Ende der Blende). */
+  stopFade() {
+    clearTimeout(this.fadeTimer);
+    const old = this.fadeOut;
+    this.fadeOut = null;
+    if (!old) return;
+    old.pause();
+    old.removeAttribute('src');
+    old.load();
+  }
 
   upcoming() { return this.order.slice(this.pos).map((qi, k) => ({ track: this.queue[qi], orderPos: this.pos + k })); }
 

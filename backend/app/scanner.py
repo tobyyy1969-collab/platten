@@ -34,6 +34,8 @@ _LEADING_NUM = re.compile(r"^\s*\d{1,3}\s*[-._)]\s*")
 _VA_PREFIX = re.compile(r"^\s*(va|v\.\s*a\.?|various( artists)?|verschiedene( interpreten)?|diverse|sampler)\s*[-–:]\s*", re.I)
 # Bei Änderungen an der Album-Bildung erhöhen: dann wird beim nächsten Start neu zusammengestellt.
 GROUPING_VERSION = "7"
+# Bei neuen Tag-Feldern erhöhen: dann werden alle Dateien einmal neu gelesen.
+TAGS_VERSION = "2"  # 2: ReplayGain
 # "Kuschel Jazz 2003 CD 1", "Modern Rock Disc 2", "Album (CD2)"
 _DISC_SUFFIX = re.compile(r"[\s,:;_\-–]*[\(\[]?\s*(?:cd|disc|disk)\s*(\d{1,2})(?:\s*(?:of|von|/)\s*\d+)?\s*[\)\]]?\s*$", re.I)
 _LOOSE_PARENT = re.compile(r"single|einzel", re.I)
@@ -107,6 +109,30 @@ def _join(values) -> str | None:
     return ", ".join(dict.fromkeys(vals)) if vals else None
 
 
+_RG_NUM = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
+
+
+def _rg_num(v) -> float | None:
+    m = _RG_NUM.search(str(v or ""))
+    if not m:
+        return None
+    try:
+        x = float(m.group(0).replace(",", "."))
+    except ValueError:
+        return None
+    return x if -60 < x < 60 else None
+
+
+def _replaygain(get) -> dict:
+    """ReplayGain-Werte; `get(name)` liefert den Text eines Tags (Name in Kleinbuchstaben) oder None."""
+    out = {"rg_tg": _rg_num(get("replaygain_track_gain")), "rg_tp": _rg_num(get("replaygain_track_peak")),
+           "rg_ag": _rg_num(get("replaygain_album_gain")), "rg_ap": _rg_num(get("replaygain_album_peak"))}
+    for k in ("rg_tp", "rg_ap"):
+        if out[k] is not None and not 0 < out[k] <= 4:
+            out[k] = None
+    return out
+
+
 def read_file(path: str, fmt: str) -> dict:
     if fmt == "FLAC":
         f = FLAC(path)
@@ -122,6 +148,7 @@ def read_file(path: str, fmt: str) -> dict:
             bitrate=int(info.bitrate / 1000) if info.bitrate else None,
             samplerate=info.sample_rate, bitdepth=info.bits_per_sample,
             picture=1 if f.pictures else 0, lyrics=1 if g("lyrics", "unsyncedlyrics") else 0,
+            **_replaygain(lambda k: g(k, k.upper())),
         )
     f = MP3(path)
     t = f.tags
@@ -134,6 +161,19 @@ def read_file(path: str, fmt: str) -> dict:
         return None
 
     keys = list(t.keys()) if t else []
+    txxx = {k[5:].lower(): t[k] for k in keys if k.startswith("TXXX:")}
+
+    def rg(name):
+        fr = txxx.get(name)
+        return _join(fr.text) if fr is not None and getattr(fr, "text", None) else None
+
+    gains = _replaygain(rg)
+    for k in keys:  # ältere Programme schreiben RVA2 statt TXXX
+        if k.startswith("RVA2:") and t[k].channel == 1:
+            which = "a" if "album" in k.lower() else "t"
+            if gains[f"rg_{which}g"] is None:
+                gains[f"rg_{which}g"] = round(t[k].gain, 2)
+                gains[f"rg_{which}p"] = t[k].peak or None
     return dict(
         title=g("TIT2"), artist=g("TPE1"), albumartist=g("TPE2"), album=g("TALB"),
         disc=_int(g("TPOS")), track=_int(g("TRCK")),
@@ -143,6 +183,7 @@ def read_file(path: str, fmt: str) -> dict:
         samplerate=f.info.sample_rate, bitdepth=None,
         picture=1 if any(k.startswith("APIC") for k in keys) else 0,
         lyrics=1 if any(k.startswith("USLT") for k in keys) else 0,
+        **gains,
     )
 
 
@@ -178,7 +219,7 @@ def _walk(root: Path):
 
 COLS = ["path", "dir", "mtime", "size", "format", "title", "artist", "albumartist", "album",
         "disc", "track", "year", "genre", "duration", "bitrate", "samplerate", "bitdepth",
-        "compilation", "picture", "lyrics", "added"]
+        "compilation", "picture", "lyrics", "rg_tg", "rg_tp", "rg_ag", "rg_ap", "added"]
 UPSERT = (f"INSERT INTO tracks({','.join(COLS)}) VALUES({','.join('?' * len(COLS))}) "
           "ON CONFLICT(path) DO UPDATE SET " +
           ",".join(f"{c}=excluded.{c}" for c in COLS if c not in ("path", "added")))
@@ -229,8 +270,11 @@ def _scan(full: bool) -> None:
     state["total"] = len(files)
     state["phase"] = "Tags lesen"
 
+    tv = con.execute("SELECT value FROM meta WHERE key='tags_version'").fetchone()
+    if not tv or tv[0] != TAGS_VERSION:
+        full = True
     known = {r["path"]: (r["mtime"], r["size"]) for r in con.execute("SELECT path, mtime, size FROM tracks")}
-    seen, batch = set(), []
+    seen, batch, bad, good = set(), [], [], []
     for i, (path, d, fmt) in enumerate(files, 1):
         seen.add(path)
         state["done"] = i
@@ -242,9 +286,11 @@ def _scan(full: bool) -> None:
             continue
         try:
             tags = read_file(path, fmt)
+            good.append((path,))
         except Exception as e:  # defekte Datei: trotzdem aufnehmen
             log.warning("Tags nicht lesbar: %s (%s)", path, e)
             state["errors"] += 1
+            bad.append((path, str(e)[:300] or type(e).__name__, time.time()))
             tags = {}
         tags = _fallbacks(tags, path)
         row = dict(tags, path=path, dir=d, mtime=st.st_mtime, size=st.st_size, format=fmt, added=st.st_mtime)
@@ -257,11 +303,16 @@ def _scan(full: bool) -> None:
     if batch:
         with db.writing() as w:
             w.executemany(UPSERT, batch)
+    with db.writing() as w:
+        w.executemany("DELETE FROM bad_files WHERE path=?", good)
+        w.executemany("INSERT OR REPLACE INTO bad_files VALUES(?,?,?)", bad)
+        w.execute("INSERT OR REPLACE INTO meta VALUES('tags_version', ?)", (TAGS_VERSION,))
 
     gone = [p for p in known if p not in seen and any(p.startswith(r) for r in live_roots)]
     if gone:
         with db.writing() as w:
             w.executemany("DELETE FROM tracks WHERE path=?", [(p,) for p in gone])
+            w.executemany("DELETE FROM bad_files WHERE path=?", [(p,) for p in gone])
     gv = con.execute("SELECT value FROM meta WHERE key='grouping_version'").fetchone()
     if (state["changed"] or gone or full or not con.execute("SELECT 1 FROM albums LIMIT 1").fetchone()
             or not gv or gv[0] != GROUPING_VERSION):

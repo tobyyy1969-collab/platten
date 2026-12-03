@@ -30,3 +30,7 @@ TIDAL_CLIENT_ID = os.environ.get("TIDAL_CLIENT_ID", "")
 AUDIO_EXT = {".flac": "FLAC", ".mp3": "MP3"}
 IMAGE_NAMES = ("cover", "folder", "front", "album", "albumart", "albumartlarge")
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
+
+# Zugang von außen (Tailscale Funnel): Passwort, einmal je Gerät. Leer = von außen gesperrt.
+# Im Heimnetz und über Tailscale selbst braucht es nie ein Passwort.
+ACCESS_PASSWORD = os.environ.get("ZUGANG_PASSWORT", "")
