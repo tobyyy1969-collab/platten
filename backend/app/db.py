@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS shared_cache(key TEXT PRIMARY KEY, data TEXT NOT NULL
 -- Von MusicBrainz übernommene Album-Daten (Cover, Jahr, Liedtitel). Nur App-Datenbank.
 CREATE TABLE IF NOT EXISTS album_mb(album_id TEXT PRIMARY KEY, data TEXT NOT NULL, applied REAL);
 
+-- Lautheit je Datei, von ffmpeg gemessen (für Titel ohne ReplayGain-Tags). Nur App-Datenbank.
+CREATE TABLE IF NOT EXISTS loudness(path TEXT PRIMARY KEY, mtime REAL, lufs REAL, peak REAL, error TEXT, measured REAL);
+
+-- Dateien, die sich beim Einlesen nicht lesen ließen (für die Aufräumliste)
+CREATE TABLE IF NOT EXISTS bad_files(path TEXT PRIMARY KEY, error TEXT, at REAL);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,
@@ -83,6 +89,10 @@ def init() -> None:
     cols = {r[1] for r in con.execute("PRAGMA table_info(albums)")}
     if "kind" not in cols:
         con.execute("ALTER TABLE albums ADD COLUMN kind TEXT")
+    tcols = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+    for c in ("rg_tg", "rg_tp", "rg_ag", "rg_ap"):  # ReplayGain aus den Tags (dB bzw. Spitze 0..1)
+        if c not in tcols:
+            con.execute(f"ALTER TABLE tracks ADD COLUMN {c} REAL")
     con.commit()
 
 

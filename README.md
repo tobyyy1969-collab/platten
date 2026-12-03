@@ -51,6 +51,25 @@ NordVPN und Tailscale vertragen sich auf dem Mac nicht. Damit die https-Adresse 
 
 Unterwegs gilt dann: NordVPN aus, Tailscale an.
 
+### Unterwegs ohne Tailscale (Tailscale Funnel, mit Passwort)
+
+Damit BulldogBeats überall geht, auch mit NordVPN und ohne Tailscale-App, stellt Tailscale Funnel die https-Adresse öffentlich ins Internet. Wer von außen kommt, gibt einmal je Gerät ein Passwort ein; im Heimnetz und über Tailscale bleibt es ohne.
+
+1. In `.env` auf dem Server: `ZUGANG_PASSWORT=<langes Passwort>`, dann `docker compose up -d`.
+2. Auf dem Server: `sudo tailscale funnel --bg 8484` (ersetzt `tailscale serve`; beim ersten Mal zeigt der Befehl einen Link, über den Funnel im Tailscale-Konto freigeschaltet wird).
+3. Prüfen: `tailscale funnel status` zeigt „Funnel on“. Die Adresse ist nach einigen Minuten aus dem Internet erreichbar.
+4. Auf dem Mac den Eintrag in `/etc/hosts` entfernen, sonst zeigt die Adresse unterwegs ins Heimnetz.
+
+Zurück auf nur privat: `sudo tailscale funnel --https=443 off` und danach wieder `sudo tailscale serve --bg 8484`.
+
+### Klang
+
+Unter „Klang“ (Mac: Seitenleiste, iPhone: Mehr) gibt es Lautstärkeangleich (ReplayGain aus den Tags; Titel ohne Angaben misst der Server selbst mit ffmpeg, Ergebnisse nur in der App-Datenbank) und Überblenden (2 bis 12 Sekunden, wahlweise nicht innerhalb eines Albums). Beides wirkt auf FLAC und MP3 am Mac. Auf dem iPhone lässt Safari das nicht zu, und Spotify-Titel spielt Spotify selbst ab.
+
+### Aufräumliste
+
+Zeigt Alben ohne Cover, ohne Jahr, mögliche Duplikate (gleiches Album unter anderem Namen, Titel doppelt im Album) und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
+
 ### Auf dem iPhone als App
 
 Die https-Adresse in Safari öffnen, Teilen-Knopf, „Zum Home-Bildschirm“.

@@ -1,6 +1,6 @@
 // BulldogBeats – Oberfläche
 import { api, badges, collator, coverHtml, coverSrc, esc, fmtDuration, fmtTime, initials, colorsFor, setVersion, sortName, store } from './lib.js';
-import { Player } from './player.js';
+import { Player, IOS, soundSupported } from './player.js';
 import * as spotify from './spotify.js';
 import * as tidal from './tidal.js';
 
@@ -177,15 +177,15 @@ async function route() {
   const r = parseHash();
   current = { key: r.key, view: r.view };
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', offline: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -1386,6 +1386,7 @@ function viewPlayer(r) {
       </div>
       <div class="row"><span class="badge ${esc(t.format)}">${esc(t.format)}</span><span class="muted" style="font-size:12.5px">${where}</span>
         <button class="link" data-tmenu="${esc(t.id)}" style="margin-left:auto">＋ Zur Playlist</button></div>
+      ${t.source !== 'spotify' && soundSupported ? `<a class="muted sound-link" href="#/klang">Klang: ${{ auto: 'Lautstärke angeglichen', track: 'Lautstärke je Titel', album: 'Lautstärke je Album', off: 'ohne Angleich' }[player.sound.rg]}${player.sound.xf ? ` · ${player.sound.xf} s Überblenden` : ''}</a>` : ''}
       <div class="np-controls">
         <div class="pb-progress" style="max-width:none"><span data-cur>0:00</span><input type="range" min="0" max="1000" value="0" data-seek aria-label="Position im Titel"><span data-dur>0:00</span></div>
         <div class="buttons">
@@ -1647,8 +1648,100 @@ async function lockedPlaylist(id) {
 }
 
 function viewOffline() {
-  content.innerHTML = `<h1 class="page">Offline</h1><div class="empty">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
+  content.innerHTML = `<h1 class="page">Mehr</h1>
+    <div class="stack" style="gap:10px;max-width:560px;margin-bottom:28px">
+      <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
+      <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, Duplikate, kaputte Dateien</span></a>
+    </div>
+    <h2 class="sec">Offline</h2><div class="empty" style="text-align:left;padding:0">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
     FLAC wird dafür kleiner umgewandelt, damit es unterwegs weniger Platz braucht.</div>`;
+}
+
+// ---------------------------------------------------------------- Klang: Lautstärkeangleich und Überblenden
+
+const RG_MODES = [['auto', 'Automatisch', 'Album am Stück mit Albumwert, gemischte Listen je Titel'], ['track', 'Je Titel', 'jeder Titel gleich laut'],
+  ['album', 'Je Album', 'Unterschiede innerhalb eines Albums bleiben'], ['off', 'Aus', 'Lautstärke wie in der Datei']];
+const XF_STEPS = [0, 2, 4, 6, 8, 10, 12];
+
+function viewSound() {
+  const s = player.sound;
+  const st = lastStatus?.loudness;
+  const measuring = st && (st.pending || st.running)
+    ? `<p class="muted" style="margin:0">Der Server misst gerade noch Titel ohne ReplayGain-Angaben${st.pending ? ` (noch etwa ${nf.format(st.pending)})` : ''}. Die Werte stehen nur in der App-Datenbank, die Dateien bleiben unverändert.</p>`
+    : '<p class="muted" style="margin:0">Titel ohne ReplayGain-Angaben misst der Server selbst. Die Werte stehen nur in der App-Datenbank, die Dateien bleiben unverändert.</p>';
+  const iosNote = !soundSupported ? `<div class="box" style="border:1px solid var(--accent-soft)"><b>${IOS ? 'Auf dem iPhone geht das leider nicht' : 'Dieser Browser kann das nicht'}</b>
+    <span class="muted" style="line-height:1.55">${IOS ? 'Safari auf dem iPhone lässt Apps die Lautstärke nicht verändern und hält Musik mit Klangbearbeitung bei gesperrtem Bildschirm an. Lautstärkeangleich und Überblenden wirken deshalb nur am Mac.' : 'Lautstärkeangleich und Überblenden brauchen Web Audio.'}</span></div>` : '';
+  content.innerHTML = `<h1 class="page">Klang</h1>
+    <div class="stack" style="gap:22px;max-width:620px">
+      ${iosNote}
+      <section class="box sound-box">
+        <b class="sound-title">Lautstärkeangleich</b>
+        <span class="muted" style="line-height:1.55">Gleicht laute und leise Aufnahmen an (ReplayGain). Gilt für FLAC und MP3; Spotify gleicht selbst an (in der Spotify-App unter Einstellungen → Lautstärke normalisieren).</span>
+        <div class="stack" style="gap:6px;margin-top:6px">${RG_MODES.map(([k, l, d]) => `<label class="check-row"><input type="radio" name="rg" value="${k}" ${s.rg === k ? 'checked' : ''} ${soundSupported ? '' : 'disabled'}><span><b>${l}</b> <span class="muted">· ${d}</span></span></label>`).join('')}</div>
+        <label class="check-row" style="margin-top:8px"><span style="min-width:120px">Grundpegel</span>
+          <input type="range" id="rg-pre" min="-6" max="6" step="1" value="${s.pre}" ${soundSupported ? '' : 'disabled'} style="flex:1;max-width:240px"><span id="rg-pre-v" style="min-width:52px;text-align:right">${s.pre > 0 ? '+' : ''}${s.pre} dB</span></label>
+        ${measuring}
+      </section>
+      <section class="box sound-box">
+        <b class="sound-title">Überblenden</b>
+        <span class="muted" style="line-height:1.55">Der nächste Titel setzt schon ein, während der alte ausklingt. Gilt für FLAC und MP3. Bei Spotify-Titeln geht das nicht, weil Spotify selbst abspielt (die Spotify-App hat dafür eine eigene Einstellung „Crossfade“).</span>
+        <div class="chips" style="margin-top:6px">${XF_STEPS.map((n) => `<button class="chip" data-xf="${n}" aria-pressed="${+s.xf === n}" ${soundSupported ? '' : 'disabled'}>${n ? `${n} s` : 'Aus'}</button>`).join('')}</div>
+        <label class="check-row"><input type="checkbox" id="xf-album" ${s.xfAlbum ? 'checked' : ''} ${soundSupported ? '' : 'disabled'}><span>Auch zwischen Titeln desselben Albums überblenden <span class="muted">(aus: Alben laufen wie auf der CD, z. B. Live-Alben ohne Lücke)</span></span></label>
+      </section>
+    </div>`;
+  $$('input[name=rg]', content).forEach((r) => r.addEventListener('change', () => player.setSound({ rg: r.value })));
+  const pre = $('#rg-pre');
+  pre.oninput = () => { $('#rg-pre-v').textContent = `${pre.value > 0 ? '+' : ''}${pre.value} dB`; player.setSound({ pre: +pre.value }); };
+  $$('[data-xf]', content).forEach((b) => b.addEventListener('click', () => {
+    player.setSound({ xf: +b.dataset.xf });
+    $$('[data-xf]', content).forEach((x) => x.setAttribute('aria-pressed', x === b));
+  }));
+  $('#xf-album').onchange = (e) => player.setSound({ xfAlbum: e.target.checked });
+}
+
+// ---------------------------------------------------------------- Aufräumliste
+
+const CLEAN_TABS = [['no_cover', 'Ohne Cover'], ['no_year', 'Ohne Jahr'], ['dups', 'Duplikate'], ['bad_files', 'Nicht lesbar']];
+
+async function viewCleanup(r) {
+  const tab = r.params.get('tab') || 'no_cover';
+  content.innerHTML = '<h1 class="page">Aufräumliste</h1><p class="muted">Wird zusammengestellt …</p>';
+  const d = await fetch('/api/cleanup').then((x) => { if (!x.ok) throw new Error(x.status); return x.json(); });
+  if (current.view !== 'aufraeumen') return;
+  const count = { no_cover: d.no_cover.length, no_year: d.no_year.length, dups: d.dup_albums.length + d.dup_tracks.length, bad_files: d.bad_files.length };
+  const tagLink = (id) => `<a class="btn" href="#/tags/${encodeURIComponent(id)}">Tags bearbeiten</a>`;
+  const albumRow = (a, extra = '') => `<div class="clean-row">
+      <a href="#/album/${encodeURIComponent(a.id)}" class="clean-cover">${coverHtml(a, 120)}</a>
+      <div class="clean-main"><a href="#/album/${encodeURIComponent(a.id)}"><b>${esc(a.title)}</b></a>
+        <span class="muted">${esc(a.artist)}${a.year ? ` · ${a.year}` : ''} · ${a.tracks} Titel · ${esc((a.formats || []).join(', '))}</span>${extra}</div>
+      <div class="clean-act">${tagLink(a.id)}</div></div>`;
+  const empty = (msg) => `<div class="empty">${msg}</div>`;
+  const hint = {
+    no_cover: 'Tipp: Im Tag-Editor kannst du ein Cover hochladen oder es von MusicBrainz holen.',
+    no_year: 'Tipp: Im Tag-Editor trägt „Titel und Jahr von MusicBrainz eintragen“ das Jahr oft gleich ein.',
+    dups: 'Gleiche Alben unter leicht anderem Namen, und Titel, die im selben Album doppelt liegen (z. B. „01.flac“ und „01 (1).flac“). Die Dateien bleiben unangetastet, löschen musst du selbst.',
+    bad_files: 'Diese Dateien ließen sich beim Einlesen oder beim Messen der Lautstärke nicht (ganz) lesen. Oft hilft nur, das Album neu zu rippen oder neu herunterzuladen.',
+  }[tab];
+  const panes = {
+    no_cover: () => d.no_cover.length ? d.no_cover.map((a) => albumRow(a)).join('') : empty('Alle Alben haben ein Cover.'),
+    no_year: () => d.no_year.length ? d.no_year.map((a) => albumRow(a)).join('') : empty('Alle Alben haben ein Jahr.'),
+    dups: () => {
+      const groups = d.dup_albums.map((g) => `<div class="clean-group"><span class="kicker">Gleiches Album, ${g.length}×</span>${g.map((a) => albumRow(a)).join('')}</div>`).join('');
+      const tracks = d.dup_tracks.map((a) => albumRow(a, `<ul class="clean-files">${a.files.map((fs) => `<li><b>${esc(fs[0].title)}</b> <span class="muted">${fs.length}× (${fs.map((f) => esc(f.file)).join(', ')})</span></li>`).join('')}</ul>`)).join('');
+      return (groups || tracks) ? groups + (tracks ? `<div class="clean-group"><span class="kicker">Titel doppelt im Album</span>${tracks}</div>` : '') : empty('Keine Duplikate gefunden.');
+    },
+    bad_files: () => d.bad_files.length ? d.bad_files.map((b) => `<div class="clean-row">
+        <div class="clean-main"><b class="clean-file">${esc(b.file)}</b>
+          ${b.errors.map((x) => `<span class="muted">${x.kind === 'tags' ? 'Tags nicht lesbar' : 'Ton nicht (ganz) lesbar'}: ${esc(x.error)}</span>`).join('')}
+          ${b.album ? `<span class="muted">Album: ${esc(b.album)}</span>` : ''}</div>
+        <div class="clean-act">${b.album_id ? tagLink(b.album_id) : ''}</div></div>`).join('') : empty('Alle Dateien ließen sich lesen.'),
+  };
+  const ld = d.loudness;
+  content.innerHTML = `<h1 class="page">Aufräumliste</h1>
+    <div class="seg" role="group" aria-label="Liste" style="margin:4px 0 14px;flex-wrap:wrap">${CLEAN_TABS.map(([k, l]) => `<button data-ctab="${k}" aria-pressed="${k === tab}">${l} <span class="muted">${nf.format(count[k])}</span></button>`).join('')}</div>
+    <p class="muted" style="margin:0 0 16px;max-width:720px;line-height:1.55">${hint}${tab === 'bad_files' && ld?.pending ? ` Der Server prüft noch etwa ${nf.format(ld.pending)} Titel.` : ''}</p>
+    <div class="clean-list">${panes[tab]()}</div>`;
+  $$('[data-ctab]', content).forEach((b) => b.addEventListener('click', () => { location.hash = `#/aufraeumen?tab=${b.dataset.ctab}`; }));
 }
 
 // ---------------------------------------------------------------- Spotify-Gerät (iPhone: Spotify Connect)
@@ -1740,7 +1833,7 @@ $('#btn-repeat').onclick = () => player.cycleRepeat();
 $('#pb-now').onclick = () => { if (player.current) location.hash = '#/wiedergabe'; };
 bindSeek($('#seek'));
 const vol = $('#volume');
-vol.max = 100; vol.value = Math.round(player.audio.volume * 100); vol.style.setProperty('--p', `${vol.value}%`);
+vol.max = 100; vol.value = Math.round(player.vol * 100); vol.style.setProperty('--p', `${vol.value}%`);
 vol.oninput = () => { player.setVolume(vol.value / 100); vol.style.setProperty('--p', `${vol.value}%`); };
 
 // ---------------------------------------------------------------- Suche, Tastatur, Zurück, Spotify-Knöpfe

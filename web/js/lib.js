@@ -1,5 +1,13 @@
 // Hilfsfunktionen und Server-Schnittstelle
 
+// Von unterwegs (öffentliche Adresse) ohne Anmeldung: zur Passwort-Seite
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (...args) => {
+  const r = await nativeFetch(...args);
+  if (r.status === 401 && r.headers.get('X-BB-Login')) location.href = '/login';
+  return r;
+};
+
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export function fmtTime(sec) {
