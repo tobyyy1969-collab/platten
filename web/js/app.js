@@ -1255,9 +1255,11 @@ async function viewTidalPlaylist(r) {
           <span class="muted">${p.tracks.length} Titel · ${fmtDuration(p.tracks.reduce((s, t) => s + (t.duration || 0), 0))}</span>
           ${tdButtons('playlist', p.id)}
         </div>
+        ${STAGE}
       </div>
       <div class="tracks">${p.tracks.map((t, i) => tdTrackLink(t, i, [t.artist, t.album].filter(Boolean).join(' · '))).join('')}</div>
     </div>`;
+  mountStage(coverSrc({ id: 'tdpl:' + p.id, image: p.image }, 600));
 }
 
 function tidalPrompt(what) {
@@ -1480,6 +1482,146 @@ function updateLyric() {
   if (now && !box.matches(':hover')) now.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
+// ---------------------------------------------------------------- Bühne: das laufende Lied im Kopf der Playlist-Seite
+// Füllt die freie Fläche rechts neben dem Playlist-Titel (Wunsch Jürgen 06.12.2026): Cover mit drehender
+// Schallplatte, Farben aus dem Cover, mitlaufende Liedzeile mit Übersetzung, sonst Eckdaten zum Interpreten.
+
+const STAGE = '<div class="stage" id="stage" role="link" tabindex="0" aria-label="Zur Wiedergabe"></div>';
+const stageInfo = new Map();
+let stageFallback = '';
+let stageKey = '';
+let stageLines = null;
+let stageLast = -2;
+
+const mainArtist = (a) => String(a || '').split(/\s*(?:,|;|\bfeat\.?|\bft\.|\bfeaturing\b)\s*/i)[0].trim();
+
+function mountStage(fallback) {
+  stageFallback = fallback || '';
+  stageKey = '';
+  const el = content.querySelector('#stage');
+  if (!el) return;
+  const go = (e) => {
+    if (e.target.closest('a')) return;
+    if (e.type === 'keydown' && e.key !== 'Enter') return;
+    if (player.current) location.hash = '#/wiedergabe';
+  };
+  el.addEventListener('click', go);
+  el.addEventListener('keydown', go);
+  renderStage();
+}
+
+function renderStage() {
+  const el = content.querySelector('#stage');
+  if (!el) return;
+  const t = player.current;
+  const key = t ? String(t.id) : 'idle';
+  if (key === stageKey) { stageState(); return; }
+  stageKey = key;
+  stageLines = null;
+  stageLast = -2;
+  if (!t) {
+    el.innerHTML = `<div class="stage-bg">${stageFallback ? `<img src="${esc(stageFallback)}" alt="" onerror="this.remove()">` : ''}</div>
+      <div class="stage-idle"><span class="stage-kicker">Bühne frei</span>
+        <span class="stage-title">Hier erscheint das laufende Lied</span>
+        <span class="stage-sub">mit Cover, mitlaufendem Liedtext samt Übersetzung und Infos zum Interpreten. Einfach auf „Abspielen“ tippen.</span></div>`;
+    stageState();
+    return;
+  }
+  const album = albumFor(t);
+  const src = coverSrc(album, 600);
+  const artist = mainArtist(t.artist);
+  el.innerHTML = `<div class="stage-bg">${src ? `<img src="${esc(src)}" alt="" onerror="this.remove()">` : ''}</div>
+    <div class="stage-art"><div class="stage-disc" aria-hidden="true"><span></span></div>${coverHtml(album, 600)}</div>
+    <div class="stage-body">
+      <div class="stage-top"><span class="stage-kicker">Jetzt läuft</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <span class="stage-src">${esc(t.format || '')}</span></div>
+      <span class="stage-title">${esc(t.title)}</span>
+      <span class="stage-sub">${artist ? `<a href="#/interpret/${encodeURIComponent(artist)}">${esc(t.artist)}</a>` : esc(t.artist || '')}${t.album ? ` · ${esc(t.album)}` : ''}${t.year ? ` · ${t.year}` : ''}</span>
+      <div class="stage-live">
+        <div class="stage-lyric" hidden><span class="cur"></span><span class="de"></span><span class="nxt"></span></div>
+        <div class="stage-facts"></div>
+      </div>
+      <div class="stage-prog"><span></span></div>
+    </div>`;
+  stageState();
+  stageFacts(t, artist);
+  stageLyrics(t);
+}
+
+function stageState() {
+  const el = content.querySelector('#stage');
+  if (el) el.dataset.state = !player.current ? 'idle' : player.playing ? 'playing' : 'paused';
+}
+
+async function stageFacts(t, artist) {
+  if (!artist) return;
+  let info = stageInfo.get(artist);
+  if (!info) {
+    info = await api.artistInfo(artist).catch(() => ({ found: false, error: true }));
+    if (!info.error) stageInfo.set(artist, info);
+  }
+  const box = content.querySelector('#stage .stage-facts');
+  if (!box || String(player.current?.id) !== String(t.id)) return;
+  if (!info.found) { box.innerHTML = ''; return; }
+  const y = (s) => (s || '').slice(0, 4);
+  const life = info.type === 'Person'
+    ? [info.begin && `geboren ${y(info.begin)}`, info.end && `gestorben ${y(info.end)}`]
+    : [info.begin && (info.end ? `${y(info.begin)}–${y(info.end)}` : `seit ${y(info.begin)}`)];
+  const meta = [{ Group: 'Band', Person: 'Musiker', Orchestra: 'Orchester', Choir: 'Chor' }[info.type], info.area, ...life, ...(info.genres || []).slice(0, 2)].filter(Boolean);
+  let bio = (info.bio?.text || '').split(/\n+/).find((x) => x.trim().length > 40) || '';
+  if (bio.length > 230) bio = bio.slice(0, 230).replace(/\s+\S*$/, '') + ' …';
+  box.innerHTML = `${info.bio?.image ? `<img class="stage-face" src="${esc(info.bio.image)}" alt="" onerror="this.remove()">` : ''}
+    <div class="stack" style="gap:4px;min-width:0">${meta.length ? `<span class="stage-meta">${esc(meta.join(' · '))}</span>` : ''}${bio ? `<span class="stage-bio">${esc(bio)}</span>` : ''}</div>`;
+}
+
+async function stageLyrics(t) {
+  let d = lyricsCache.get(t.id);
+  if (!d) {
+    d = await api.lyrics({ artist: t.artist, title: t.title, album: t.album || '', duration: Math.round(t.duration || 0), track: t.source === 'spotify' ? '' : t.id })
+      .catch(() => ({ found: false, error: true }));
+    if (!d.error) lyricsCache.set(t.id, d);
+  }
+  if (String(player.current?.id) !== String(t.id) || !d.found || !d.synced) return;
+  if (showDe() && !d.trans) {
+    const tr = await api.lyricsDe(t.artist, t.title).catch(() => null);
+    if (tr && !tr.error) d.trans = tr;
+  }
+  if (String(player.current?.id) !== String(t.id)) return;
+  const lines = lyricLines(d);
+  const de = showDe() && Array.isArray(d.trans?.lines) ? d.trans.lines : [];
+  stageLines = lines.map((l, i) => ({ ...l, de: de[i] || '' })).filter((l) => l.t != null && l.text);
+  stageLast = -2;
+  updateStage();
+}
+
+function updateStage() {
+  const el = content.querySelector('#stage');
+  if (!el || !player.current) return;
+  const { pos, dur } = player.time();
+  const bar = el.querySelector('.stage-prog span');
+  if (bar) bar.style.width = `${dur ? Math.min(100, (pos / dur) * 100) : 0}%`;
+  if (!stageLines?.length) return;
+  let i = -1;
+  for (let k = 0; k < stageLines.length; k++) { if (stageLines[k].t <= pos + 0.3) i = k; else break; }
+  // Vor der ersten Zeile und in langen Pausen (über 12 s bis zur nächsten Zeile) die Interpreten-Infos zeigen.
+  const gap = i >= 0 && stageLines[i + 1] && stageLines[i + 1].t - stageLines[i].t > 12 && pos - stageLines[i].t > 8;
+  const show = i >= 0 && !gap ? i : -1;
+  if (show === stageLast) return;
+  stageLast = show;
+  const ly = el.querySelector('.stage-lyric'), facts = el.querySelector('.stage-facts');
+  if (!ly || !facts) return;
+  if (show < 0) { ly.hidden = true; facts.hidden = false; return; }
+  const l = stageLines[show];
+  ly.querySelector('.cur').textContent = l.text;
+  ly.querySelector('.de').textContent = l.de && l.de !== l.text ? l.de : '';
+  ly.querySelector('.nxt').textContent = stageLines[show + 1]?.text || '';
+  ly.hidden = false;
+  facts.hidden = true;
+  ly.classList.remove('in');
+  void ly.offsetWidth;
+  ly.classList.add('in');
+}
+
 // ---------------------------------------------------------------- Playlists
 
 function connectPrompt(what) {
@@ -1591,6 +1733,7 @@ async function viewPlaylist(r) {
         ${p.description ? `<span class="muted">${esc(p.description.replace(/<[^>]+>/g, ''))}</span>` : ''}
         <span class="muted">${[p.owner, `${tracks.length} Titel`, fmtDuration(tracks.reduce((s, t) => s + (t.duration || 0), 0))].filter(Boolean).map(esc).join(' · ')}</span>
       </div>
+      ${STAGE}
     </div>
     <div class="row album-actions">
       <button class="btn primary" data-act="play"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>Abspielen</button>
@@ -1625,6 +1768,7 @@ async function viewPlaylist(r) {
   content.querySelector('[data-act=shuffle]').onclick = () => { if (!player.shuffle) player.toggleShuffle(); player.playList(tracks, Math.floor(Math.random() * tracks.length)); };
   content.querySelector('[data-act=queue]').onclick = () => { player.enqueue(tracks, false); toast(`„${p.name}“ steht in der Warteschlange.`); };
   markPlaying();
+  mountStage(coverSrc({ id: 'pl:' + p.id, image: p.image }, 600));
 }
 
 /** Fremde Playlists (z. B. von Radiosendern oder Spotify selbst): Spotify gibt deren Titel
@@ -1822,6 +1966,9 @@ player.addEventListener('state', updatePlayState);
 player.addEventListener('queue', () => { updatePlayState(); if (current.view === 'wiedergabe') viewPlayer(parseHash()); });
 player.addEventListener('time', updateTime);
 player.addEventListener('time', updateLyric);
+player.addEventListener('time', updateStage);
+player.addEventListener('track', renderStage);
+player.addEventListener('state', stageState);
 player.addEventListener('error', (e) => toast(e.message || 'Wiedergabe nicht möglich.'));
 
 $('#btn-play').onclick = () => player.toggle();
