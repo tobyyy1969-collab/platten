@@ -276,12 +276,17 @@ export class Player extends EventTarget {
 
   /** Web Audio erst einschalten, wenn es gebraucht wird (und nie auf dem iPhone). */
   ensureAudioGraph() {
-    if (this.ctx || !soundSupported || (this.sound.rg === 'off' && !this.sound.xf)) return;
+    if (this.ctx || !soundSupported || (this.sound.rg === 'off' && !this.sound.xf && !this.viz)) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     this.ctx = new AC();
     this.master = this.ctx.createGain();
     this.master.gain.value = this.vol;
     this.master.connect(this.ctx.destination);
+    // Für Equalizer und Welle auf der Bühne: hört nur mit, ändert nichts am Klang
+    this.analyser = this.ctx.createAnalyser();
+    this.analyser.fftSize = 256;
+    this.analyser.smoothingTimeConstant = 0.78;
+    this.master.connect(this.analyser);
     this.gains = new Map();
     for (const el of this.decks) {
       el.volume = 1;
@@ -290,6 +295,23 @@ export class Player extends EventTarget {
       g.connect(this.master);
       this.gains.set(el, g);
     }
+  }
+
+  /** Bühne will Equalizer/Welle: Web Audio einschalten, damit die echte Musik ausgewertet werden kann (nur FLAC/MP3). */
+  wantViz(now = false) {
+    this.viz = true;
+    // Mitten im Lied nur auf Klick umschalten, sonst ab dem nächsten Titel (Browser wollen dafür eine Nutzeraktion).
+    if (!this.ctx && this.engine === 'local' && this.current && (now || this.audio.paused)) {
+      this.ensureAudioGraph();
+      if (this.ctx) { this.setDeckGain(this.audio, this.gainFor(this.pos), 0); this.resumeCtx(); }
+    }
+  }
+
+  /** Frequenzwerte (0–255) der laufenden FLAC/MP3-Wiedergabe, sonst null (Spotify gibt den Ton nicht heraus). */
+  levels(buf) {
+    if (!this.analyser || this.engine !== 'local' || this.audio.paused) return null;
+    this.analyser.getByteFrequencyData(buf);
+    return buf;
   }
 
   resumeCtx() { if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); }
