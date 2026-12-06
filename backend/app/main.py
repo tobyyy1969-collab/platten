@@ -270,6 +270,7 @@ def _mb_plan(aid: str) -> dict:
     year = int(info["date"][:4]) if (info.get("date") or "")[:4].isdigit() else None
     return {"found": True, "rg": info["id"], "release": (rel or {}).get("id"), "url": info.get("url"),
             "date": info.get("date"), "year": year, "label": info.get("label"),
+            "mb_title": info.get("title"), "fuzzy": bool(info.get("fuzzy")),
             "cover_url": musicbrainz.cover_url((rel or {}).get("id") if (rel or {}).get("front") else None, info["id"], 500),
             "has_cover": bool(a["cover_path"] or a["cover_track"]), "count_local": len(main), "count_mb": len(mb_tracks),
             "count_match": len(mb_tracks) == len(main), "tracks": preview, "fixes": fixes,

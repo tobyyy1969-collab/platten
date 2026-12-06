@@ -818,11 +818,15 @@ async function albumMb(a) {
   }
   const now = $('#album-mb');
   if (!now) return;
-  if (!d.found) { now.innerHTML = ''; return; }
+  if (!d.found) {
+    const q = new URLSearchParams({ query: `${a.title} ${/^(various|verschiedene)/i.test(a.artist || '') ? '' : a.artist}`.trim(), type: 'release_group', method: 'indexed' });
+    now.innerHTML = d.error ? '' : `<p class="muted">Bei MusicBrainz nicht automatisch gefunden. <a href="https://musicbrainz.org/search?${q}" target="_blank" rel="noopener">Selbst bei MusicBrainz suchen ↗</a></p>`;
+    return;
+  }
   const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? new Date(d.date + 'T12:00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' }) : (d.date || '').slice(0, 4);
   const local = !a.id.includes(':');
   const applied = local && a.mb;
-  now.innerHTML = [date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
+  now.innerHTML = [d.fuzzy && `<p class="muted">Bei MusicBrainz gefunden als „${esc(d.title)}“</p>`, date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
     `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`,
     local ? (applied
       ? `<p class="mb-applied">Daten von MusicBrainz sind übernommen. <button class="link" data-mb-undo>Rückgängig</button></p>`
@@ -853,6 +857,7 @@ async function mbDialog(a) {
       <img src="${esc(p.cover_url)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mb-nocover muted',textContent:'Kein Cover bei MusicBrainz'}))">
       <div class="stack" style="gap:4px;min-width:0">
         <b>${esc(a.title)}</b>
+        ${p.fuzzy && p.mb_title ? `<span class="muted">Bei MusicBrainz: „${esc(p.mb_title)}“. Bitte prüfen, ob es das richtige Album ist.</span>` : ''}
         <span class="muted">${[p.year, p.label].filter(Boolean).map(esc).join(' · ')}</span>
         <span class="muted">${p.count_match ? `${p.count_mb} Titel, passt zu deinen ${p.count_local} Dateien` : `Achtung: MusicBrainz hat ${p.count_mb} Titel, du hast ${p.count_local} Dateien. Die Titel werden der Reihe nach zugeordnet.`}</span>
       </div></div>
