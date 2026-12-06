@@ -6,6 +6,7 @@ nicht gefundene 7 Tage. MusicBrainz erlaubt höchstens eine Anfrage pro Sekunde.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -309,22 +310,161 @@ def download_cover(release_id: str | None, rg_id: str) -> bytes | None:
     return None
 
 
-def album(artist_name: str, title: str) -> dict:
-    def build():
-        various = norm(artist_name) in ("verschiedene interpreten", "various artists", "")
-        q = f'releasegroup:"{title}"' + ("" if various else f' AND artist:"{artist_name}"')
-        res = _mb("release-group", query=q, limit=10).get("release-groups", [])
-        nt = norm(title)
-        hits = [g for g in res if norm(g.get("title")) == nt and (g.get("score") or 0) >= 80]
-        if not various:
-            na = norm(artist_name)
-            hits = [g for g in hits if any(norm((c.get("artist") or {}).get("name") or c.get("name")) == na
-                                           for c in g.get("artist-credit") or [])] or []
-        if not hits:
-            return {"found": False}
+# Wörter, die bei Albumtiteln nichts unterscheiden (Ausgabe, CD-Nummer, Füllwörter)
+_NOISE = {"the", "a", "an", "of", "and", "die", "der", "das", "und", "von", "le", "la", "les",
+          "vol", "volume", "cd", "disc", "disk", "remastered", "remaster", "deluxe", "edition", "version",
+          "expanded", "bonus", "tracks", "digital", "reissue", "anniversary", "special", "limited", "mono", "stereo",
+          "album", "lp", "x"}
+_ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"}
+_WORDNUM = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "eins": "1", "zwei": "2", "drei": "3"}
+
+
+def _artist_tokens(name: str | None) -> set[str]:
+    return {t for t in norm(name).split() if t not in ("the", "and", "und", "feat", "featuring", "ft", "with")}
+
+
+def _title_tokens(title: str | None, artist_name: str = "") -> list[str]:
+    """Albumtitel als Wortliste ohne Füllwörter, Ausgabe-Zusätze und den Namen des Interpreten."""
+    s = re.sub(r"\b(cd|disc|disk)\s*\d+\b", " ", (title or ""), flags=re.I)
+    s = re.sub(r"\s*[\(\[][^\)\]]*(remaster|deluxe|edition|bonus|expanded|anniversary|version|mono|stereo|cd|disc)[^\)\]]*[\)\]]",
+               " ", s, flags=re.I)
+    s = s.replace("&", " and ").replace("’", "").replace("'", "")
+    toks = []
+    for t in norm(s).split():
+        t = _ROMAN.get(t) or _WORDNUM.get(t) or t
+        if t not in _NOISE:
+            toks.append(t)
+    art = _artist_tokens(artist_name)
+    rest = [t for t in toks if t not in art]
+    return rest or toks
+
+
+def _tok_eq(a: str, b: str) -> bool:
+    if a == b or a + "s" == b or b + "s" == a:
+        return True
+    if a.isdigit() or b.isdigit() or min(len(a), len(b)) < 4:
+        return False
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.84  # kleine Schreibfehler, hit/hits, colour/color
+
+
+def _title_score(local: list[str], other: list[str]) -> float:
+    """Ähnlichkeit zweier Wortlisten zwischen 0 und 1 (Reihenfolge egal, kleine Schreibfehler erlaubt)."""
+    if not local or not other:
+        return 0.0
+    rest = list(other)
+    same = 0
+    for t in local:
+        for i, o in enumerate(rest):
+            if _tok_eq(t, o):
+                same += 1
+                del rest[i]
+                break
+    return same / (len(local) + len(other) - same)
+
+
+def _parts(title: str | None) -> list[str]:
+    """Haupttitel ohne Untertitel ("Manilow Magic: The Best of Barry Manilow" -> "Manilow Magic")."""
+    t = title or ""
+    out = [t]
+    for sep in (":", " - ", " – ", " / ", " (", ", "):
+        if sep in t:
+            out.append(t.split(sep)[0])
+    return [x for x in out if x.strip()]
+
+
+def _best_score(local_title: str, mb_title: str | None, artist_name: str) -> float:
+    best = 0.0
+    for i, a in enumerate(_parts(local_title)):
+        for j, b in enumerate(_parts(mb_title)):
+            sc = _title_score(_title_tokens(a, artist_name), _title_tokens(b, artist_name))
+            best = max(best, sc if i == j == 0 else sc * 0.9)
+    return best
+
+
+def _artist_ok(g: dict, artist_name: str) -> bool:
+    want = _artist_tokens(artist_name)
+    if not want:
+        return False
+    credits = g.get("artist-credit") or []
+    names = []
+    for c in credits:
+        a = c.get("artist") or {}
+        names += [c.get("name"), a.get("name"), a.get("sort-name")]
+    names.append("".join((c.get("name") or "") + (c.get("joinphrase") or "") for c in credits))
+    for n in filter(None, names):
+        have = _artist_tokens(n)
+        if have == want or (len(want) >= 2 and want <= have):
+            return True
+        if difflib.SequenceMatcher(None, " ".join(sorted(want)), " ".join(sorted(have))).ratio() >= 0.88:
+            return True
+    return False
+
+
+def _q(s: str) -> str:
+    return '"' + (s or "").replace("\\", " ").replace('"', " ") + '"'
+
+
+def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool]:
+    """Album-Gruppe bei MusicBrainz suchen. Erst genau, dann großzügiger:
+    andere Schreibweisen, Füllwörter, Interpret im Titel, CD-Nummern, kleine Tippfehler.
+    Gibt (Treffer, ungefähr) zurück."""
+    various = norm(artist_name) in ("verschiedene interpreten", "various artists", "")
+    art = "" if various else f" AND artist:{_q(artist_name)}"
+    res = _mb("release-group", query=f"releasegroup:{_q(title)}" + art, limit=10).get("release-groups", [])
+    nt = norm(title)
+    hits = [g for g in res if norm(g.get("title")) == nt and (g.get("score") or 0) >= 80]
+    if not various:
+        hits = [g for g in hits if _artist_ok(g, artist_name)]
+    if hits:
         # Album vor Single/EP, Studioalbum vor Live/Zusammenstellung
         hits.sort(key=lambda g: (g.get("primary-type") != "Album", bool(g.get("secondary-types")), -(g.get("score") or 0)))
-        g = hits[0]
+        return hits[0], False
+
+    # Großzügig: nach den einzelnen Wörtern suchen und selbst vergleichen
+    local = _title_tokens(title, "" if various else artist_name)
+    if not local:
+        return None, False
+    seen = {g["id"]: g for g in res}
+    words = " ".join(local)
+    queries = [f"releasegroup:({words})" + art]
+    if not various:
+        # Tippfehler im Titel oder im Namen des Interpreten
+        fuzzy = " ".join(t + "~" if len(t) >= 4 and not t.isdigit() else t for t in local)
+        names = " ".join(t + "~" if len(t) >= 4 else t for t in _artist_tokens(artist_name))
+        queries.append(f"releasegroup:({fuzzy}) AND artist:({names})")
+    need = 0.8 if various else 0.65
+    best, best_key = None, None
+    for q in queries:
+        try:
+            for g in _mb("release-group", query=q, limit=40).get("release-groups", []):
+                seen.setdefault(g["id"], g)
+        except Exception as e:
+            log.info("MusicBrainz-Suche %s: %s", q, e)
+        for g in seen.values():
+            if not various and not _artist_ok(g, artist_name):
+                continue
+            sc = _best_score(title, g.get("title"), "" if various else artist_name)
+            if various and len(local) < 2 and sc < 1:
+                continue
+            if sc < need:
+                continue
+            raw = difflib.SequenceMatcher(None, nt, norm(g.get("title"))).ratio()
+            # Name des Interpreten nur halb im Titel ("The Best of Barry") zählt weniger als ganz oder gar nicht
+            at = _artist_tokens(artist_name)
+            half = 0 < len(at & set(norm(g.get("title")).split())) < len(at)
+            key = (round(sc, 2), not half, g.get("primary-type") == "Album", len(g.get("releases") or []), raw)
+            if best_key is None or key > best_key:
+                best, best_key = g, key
+        if best is not None:
+            return best, True
+    return None, False
+
+
+def album(artist_name: str, title: str) -> dict:
+    def build():
+        g, fuzzy = _find_release_group(artist_name, title)
+        if not g:
+            return {"found": False}
         label = None
         try:
             rels = _mb("release", **{"release-group": g["id"]}, inc="labels", limit=25).get("releases", [])
@@ -338,8 +478,26 @@ def album(artist_name: str, title: str) -> dict:
             log.info("Label für %s: %s", title, e)
         return {"found": True, "id": g["id"], "title": g.get("title"), "date": g.get("first-release-date"),
                 "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
-                "url": f"https://musicbrainz.org/release-group/{g['id']}"}
-    return _cached(f"album2|{norm(artist_name)}|{norm(title)}", build)
+                "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
+    key = album_key(artist_name, title)
+    _carry_over(key, f"album2|{norm(artist_name)}|{norm(title)}")
+    return _cached(key, build)
+
+
+def _carry_over(key: str, old: str) -> None:
+    """Treffer der bisherigen, strengen Suche behalten, damit nicht alles neu gefragt werden muss."""
+    con = db.connect()
+    if con.execute("SELECT 1 FROM mb_cache WHERE key=?", (key,)).fetchone():
+        return
+    r = con.execute("SELECT data, fetched FROM mb_cache WHERE key=?", (old,)).fetchone()
+    if r and json.loads(r[0]).get("found"):
+        with db.writing() as w:
+            w.execute("INSERT OR IGNORE INTO mb_cache VALUES(?,?,?)", (key, r[0], r[1]))
+
+
+def album_key(artist_name: str, title: str) -> str:
+    # album3: großzügigere Suche – alte "nicht gefunden"-Einträge werden so neu gefragt
+    return f"album3|{norm(artist_name)}|{norm(title)}"
 
 
 # ---------------------------------------------------------------- Vorladen im Hintergrund
@@ -365,7 +523,9 @@ def prefetch_loop(start_delay: float = float(os.environ.get("MB_PREFETCH_DELAY",
                     artists.setdefault(a, []).append(t)
             albums = [(a, t) for a, t in con.execute("SELECT artist, title FROM albums WHERE COALESCE(kind,'') != 'single'")]
             jobs = [("artist|" + norm(a), lambda a=a, ts=ts: artist(a, ts)) for a, ts in artists.items()]
-            jobs += [(f"album2|{norm(a)}|{norm(t)}", lambda a=a, t=t: album(a, t)) for a, t in albums]
+            jobs += [(album_key(a, t), lambda a=a, t=t: album(a, t)) for a, t in albums]
+            for a, t in albums:
+                _carry_over(album_key(a, t), f"album2|{norm(a)}|{norm(t)}")
             todo = [(k, fn) for k, fn in jobs if not _fresh(k)]
             prefetch_state.update(running=True, done=0, total=len(todo))
             log.info("MusicBrainz vorladen: %d von %d Einträgen fehlen oder sind veraltet", len(todo), len(jobs))
