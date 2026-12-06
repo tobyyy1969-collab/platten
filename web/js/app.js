@@ -1255,9 +1255,11 @@ async function viewTidalPlaylist(r) {
           <span class="muted">${p.tracks.length} Titel · ${fmtDuration(p.tracks.reduce((s, t) => s + (t.duration || 0), 0))}</span>
           ${tdButtons('playlist', p.id)}
         </div>
+        ${STAGE}
       </div>
       <div class="tracks">${p.tracks.map((t, i) => tdTrackLink(t, i, [t.artist, t.album].filter(Boolean).join(' · '))).join('')}</div>
     </div>`;
+  mountStage(coverSrc({ id: 'tdpl:' + p.id, image: p.image }, 600));
 }
 
 function tidalPrompt(what) {
@@ -1480,6 +1482,294 @@ function updateLyric() {
   if (now && !box.matches(':hover')) now.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
+// ---------------------------------------------------------------- Bühne: das laufende Lied im Kopf der Playlist-Seite
+// Füllt die freie Fläche rechts neben dem Playlist-Titel (Jürgen 06.12.2026, Variante „Alles umschaltbar“):
+// vier Ansichten per Knopf – Bildershow des Künstlers, Equalizer, Welle, Plattenspieler –, dazu immer das
+// bewegte Cover und die mitlaufende Liedzeile mit Übersetzung (in Pausen Eckdaten zum Interpreten).
+// Equalizer, Welle und Takt-Puls folgen bei FLAC/MP3 der echten Musik; Spotify gibt den Ton nicht heraus,
+// dort laufen sie nachgeahmt.
+
+const STAGE = '<div class="stage" id="stage"></div>';
+const STAGE_MODES = [
+  ['show', 'Bildershow', '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 16l5-5 4 4 3-3 6 6"/></svg>'],
+  ['eq', 'Equalizer', '<svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><rect x="4" y="10" width="3" height="10"/><rect x="10.5" y="4" width="3" height="16"/><rect x="17" y="13" width="3" height="7"/></svg>'],
+  ['wave', 'Welle', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg>'],
+  ['disc', 'Plattenspieler', '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>'],
+];
+const AUTO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11l-3-3M20 17H9l3 3"/></svg>';
+const stageInfo = new Map();
+const stagePics = new Map();
+let stageFallback = '';
+let stageKey = '';
+let stageLines = null;
+let stageLast = -2;
+let stageSlide = 0;
+let stageSlideTimer = null;
+let stageRaf = 0;
+let stageMode = store.get('stageMode', 'show');
+let stageAuto = store.get('stageAuto', false);
+const stageBuf = new Uint8Array(128);
+
+const mainArtist = (a) => String(a || '').split(/\s*(?:,|;|\bfeat\.?|\bft\.|\bfeaturing\b)\s*/i)[0].trim();
+
+function mountStage(fallback) {
+  stageFallback = fallback || '';
+  stageKey = '';
+  const el = content.querySelector('#stage');
+  if (!el) return;
+  el.addEventListener('click', (e) => {
+    const m = e.target.closest('[data-stage-mode]');
+    if (m) {
+      e.stopPropagation();
+      if (m.dataset.stageMode === 'auto') { stageAuto = !stageAuto; store.set('stageAuto', stageAuto); }
+      else { stageMode = m.dataset.stageMode; store.set('stageMode', stageMode); stageAuto = false; store.set('stageAuto', false); }
+      if (stageMode === 'eq' || stageMode === 'wave') player.wantViz(true);
+      stageKey = '';
+      renderStage();
+      return;
+    }
+    if (e.target.closest('a') || !player.current) return;
+    location.hash = '#/wiedergabe';
+  });
+  renderStage();
+}
+
+/** Bei „Wechselnd“ jedes Lied eine andere Ansicht, fest am Titel hängend (gleiches Lied = gleiche Ansicht). */
+function stageModeFor(t) {
+  if (!stageAuto || !t) return stageMode;
+  let h = 0;
+  for (const c of String(t.id)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return STAGE_MODES[h % STAGE_MODES.length][0];
+}
+
+function renderStage() {
+  const el = content.querySelector('#stage');
+  if (!el) { stopStageLoop(); return; }
+  const t = player.current;
+  const key = t ? String(t.id) : 'idle';
+  if (key === stageKey) { stageState(); return; }
+  stageKey = key;
+  stageLines = null;
+  stageLast = -2;
+  stageSlide = 0;
+  clearInterval(stageSlideTimer);
+  if (!t) {
+    stopStageLoop();
+    el.dataset.mode = 'idle';
+    el.innerHTML = `<div class="stage-bg">${stageFallback ? `<img src="${esc(stageFallback)}" alt="" onerror="this.remove()">` : ''}</div>
+      <div class="stage-inner"><div class="stage-body"><span class="stage-kicker">Bühne frei</span>
+        <span class="stage-title">Hier erscheint das laufende Lied</span>
+        <span class="stage-sub stage-wrap">mit bewegtem Cover, mitlaufendem Liedtext samt Übersetzung, Künstlerbildern, Equalizer oder Plattenspieler. Einfach auf „Abspielen“ tippen.</span></div></div>`;
+    stageState();
+    return;
+  }
+  const mode = stageModeFor(t);
+  if (mode === 'eq' || mode === 'wave') player.wantViz(false);
+  const album = albumFor(t);
+  const src = coverSrc(album, 600);
+  const artist = mainArtist(t.artist);
+  el.dataset.mode = mode;
+  const front = mode === 'disc'
+    ? `<div class="stage-art"><div class="stage-disc" aria-hidden="true"><span></span></div><div class="stage-beat">${coverHtml(album, 600)}</div></div>`
+    : `<div class="stage-float"><div class="stage-beat">${coverHtml(album, 600)}</div></div>`;
+  el.innerHTML = `<div class="stage-bg">${src ? `<img src="${esc(src)}" alt="" onerror="this.remove()">` : ''}</div>
+    ${mode === 'show' ? '<div class="stage-show"></div>' : ''}
+    ${mode === 'wave' ? '<canvas class="stage-osc" aria-hidden="true"></canvas>' : ''}
+    ${mode === 'eq' ? `<div class="stage-eqw" aria-hidden="true">${'<i></i>'.repeat(48)}</div>` : ''}
+    <div class="stage-inner" role="link" tabindex="0" aria-label="Zur Wiedergabe">
+      ${front}
+      <div class="stage-body">
+        <div class="stage-top"><span class="stage-kicker">Jetzt läuft</span><span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></div>
+        <span class="stage-title">${esc(t.title)}</span>
+        <span class="stage-sub">${artist ? `<a href="#/interpret/${encodeURIComponent(artist)}">${esc(t.artist)}</a>` : esc(t.artist || '')}${t.album ? ` · ${esc(t.album)}` : ''}${t.year ? ` · ${t.year}` : ''}</span>
+        <div class="stage-live">
+          <div class="stage-lyric" hidden><span class="cur"></span><span class="de"></span><span class="nxt"></span></div>
+          <div class="stage-facts"></div>
+        </div>
+      </div>
+    </div>
+    <div class="stage-modes" role="group" aria-label="Ansicht der Bühne">
+      ${STAGE_MODES.map(([k, l, icon]) => `<button data-stage-mode="${k}" title="${l}" aria-label="${l}" aria-pressed="${!stageAuto && stageMode === k}">${icon}</button>`).join('')}
+      <button data-stage-mode="auto" title="Mit jedem Lied wechseln" aria-label="Mit jedem Lied wechseln" aria-pressed="${stageAuto}">${AUTO_ICON}</button>
+    </div>
+    <div class="stage-prog"><span></span></div>`;
+  el.querySelector('.stage-inner').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.closest('a')) location.hash = '#/wiedergabe'; });
+  stageState();
+  stageFacts(t, artist);
+  stageLyrics(t);
+  if (mode === 'show') stageShow(t, artist, album);
+  if (mode === 'eq' || mode === 'wave' || mode === 'disc' || mode === 'show') startStageLoop();
+}
+
+function stageState() {
+  const el = content.querySelector('#stage');
+  if (el) el.dataset.state = !player.current ? 'idle' : player.playing ? 'playing' : 'paused';
+}
+
+/** Bildershow: Fotos des Künstlers (Spotify, Wikipedia), dazu Cover seiner Alben; sanft überblendet. */
+async function stageShow(t, artist, album) {
+  let pics = stagePics.get(artist);
+  if (!pics) {
+    const [sp, info] = await Promise.all([
+      spotify.isConnected() ? spotify.artistWithAlbums(artist).catch(() => null) : null,
+      stageInfo.get(artist) || api.artistInfo(artist).catch(() => null),
+    ]);
+    const photos = [sp?.ar?.image, info?.bio?.image].filter(Boolean);
+    const n = spotify.norm(artist);
+    const covers = [
+      ...lib.albums.filter((a) => spotify.norm(a.artist) === n).map((a) => coverSrc(a, 600)),
+      ...(sp?.albums || []).map((a) => coverSrc(a, 600)),
+    ].filter(Boolean);
+    pics = [...new Set([...photos, ...covers])].slice(0, 8);
+    stagePics.set(artist, pics);
+  }
+  const box = content.querySelector('#stage .stage-show');
+  if (!box || String(player.current?.id) !== String(t.id)) return;
+  if (!pics.length) pics = [coverSrc(album, 600)].filter(Boolean);
+  box.innerHTML = pics.map((p, i) => `<div class="slide${i === 0 ? ' on' : ''}"><img class="bg" src="${esc(p)}" alt="" onerror="this.parentNode.remove()"><img class="fg" src="${esc(p)}" alt="" onerror="this.parentNode.remove()"></div>`).join('');
+  clearInterval(stageSlideTimer);
+  if (pics.length < 2) return;
+  stageSlideTimer = setInterval(() => {
+    const slides = content.querySelectorAll('#stage .stage-show .slide');
+    if (!slides.length) { clearInterval(stageSlideTimer); return; }
+    if (!player.playing) return;
+    slides[stageSlide % slides.length]?.classList.remove('on');
+    stageSlide = (stageSlide + 1) % slides.length;
+    slides[stageSlide].classList.add('on');
+  }, 7000);
+}
+
+/** Bewegung für Equalizer, Welle und Takt-Puls: echte Werte bei FLAC/MP3, sonst sanft nachgeahmt. */
+function startStageLoop() {
+  if (stageRaf) return;
+  let ph = 0, beatAvg = 0;
+  const step = () => {
+    const el = content.querySelector('#stage');
+    if (!el || !player.current) { stageRaf = 0; return; }
+    stageRaf = requestAnimationFrame(step);
+    if (document.hidden) return;
+    const mode = el.dataset.mode;
+    const live = player.playing;
+    if (live) ph += 0.05;
+    const real = live ? player.levels(stageBuf) : null;
+    const band = (from, to) => {
+      if (real) { let s = 0; for (let i = from; i < to; i++) s += real[i]; return s / (to - from) / 255; }
+      if (!live) return 0.08;
+      const m = (from + to) / 2;
+      return 0.35 + 0.25 * Math.sin(ph * (1.3 + m * 0.07) + m) * Math.sin(ph * 0.37 + m * 0.5) + 0.12 * Math.sin(ph * 3.1 + m);
+    };
+    const bass = band(1, 6);
+    // Takt-Puls: Cover wächst kurz, wenn der Bass über seinen Schnitt springt (nur mit echten Werten)
+    const beat = el.querySelector('.stage-beat');
+    if (beat) {
+      const kick = real ? Math.max(0, bass - beatAvg) : 0;
+      beatAvg = beatAvg * 0.92 + bass * 0.08;
+      beat.style.transform = `scale(${1 + Math.min(0.06, kick * 0.35)})`;
+    }
+    if (mode === 'eq') {
+      const bars = el.querySelectorAll('.stage-eqw i');
+      const n = bars.length;
+      bars.forEach((b, i) => {
+        // logarithmisch verteilen: links Bass, rechts Höhen
+        const from = Math.floor(1 + Math.pow(i / n, 1.7) * 90), to = Math.max(from + 1, Math.floor(1 + Math.pow((i + 1) / n, 1.7) * 90));
+        b.style.height = `${Math.max(4, Math.min(100, band(from, to) * (real ? 105 + (i / n) * 90 : 100)))}%`;
+      });
+    } else if (mode === 'wave') {
+      const c = el.querySelector('.stage-osc');
+      if (!c) return;
+      const W = c.clientWidth, H = c.clientHeight, r = devicePixelRatio || 1;
+      if (c.width !== Math.round(W * r)) { c.width = Math.round(W * r); c.height = Math.round(H * r); }
+      const g = c.getContext('2d');
+      g.setTransform(r, 0, 0, r, 0, 0);
+      g.clearRect(0, 0, W, H);
+      const cs = getComputedStyle(el);
+      const cols = [cs.getPropertyValue('--stage-a').trim(), cs.getPropertyValue('--stage-b').trim(), 'rgba(255,255,255,0.45)'];
+      const amps = [band(1, 8), band(8, 30), band(30, 90)];
+      cols.forEach((col, j) => {
+        g.beginPath();
+        g.lineWidth = 2.6 - j * 0.6;
+        g.strokeStyle = col;
+        const a = H * (0.05 + amps[j] * 0.2);
+        for (let x = 0; x <= W; x += 4) {
+          const y = H * 0.84 + Math.sin(x * (0.016 + j * 0.006) + ph * (1.4 + j * 0.5)) * a * Math.sin(x * 0.004 + ph * 0.3 + j);
+          if (x) g.lineTo(x, y); else g.moveTo(x, y);
+        }
+        g.stroke();
+      });
+    }
+  };
+  stageRaf = requestAnimationFrame(step);
+}
+function stopStageLoop() { cancelAnimationFrame(stageRaf); stageRaf = 0; clearInterval(stageSlideTimer); }
+
+async function stageFacts(t, artist) {
+  if (!artist) return;
+  let info = stageInfo.get(artist);
+  if (!info) {
+    info = await api.artistInfo(artist).catch(() => ({ found: false, error: true }));
+    if (!info.error) stageInfo.set(artist, info);
+  }
+  const box = content.querySelector('#stage .stage-facts');
+  if (!box || String(player.current?.id) !== String(t.id)) return;
+  if (!info.found) { box.innerHTML = ''; return; }
+  const y = (s) => (s || '').slice(0, 4);
+  const life = info.type === 'Person'
+    ? [info.begin && `geboren ${y(info.begin)}`, info.end && `gestorben ${y(info.end)}`]
+    : [info.begin && (info.end ? `${y(info.begin)}–${y(info.end)}` : `seit ${y(info.begin)}`)];
+  const meta = [{ Group: 'Band', Person: 'Musiker', Orchestra: 'Orchester', Choir: 'Chor' }[info.type], info.area, ...life, ...(info.genres || []).slice(0, 2)].filter(Boolean);
+  let bio = (info.bio?.text || '').split(/\n+/).find((x) => x.trim().length > 40) || '';
+  if (bio.length > 200) bio = bio.slice(0, 200).replace(/\s+\S*$/, '') + ' …';
+  box.innerHTML = `<div class="stack" style="gap:3px;min-width:0">${meta.length ? `<span class="stage-meta">${esc(meta.join(' · '))}</span>` : ''}${bio ? `<span class="stage-bio">${esc(bio)}</span>` : ''}</div>`;
+}
+
+async function stageLyrics(t) {
+  let d = lyricsCache.get(t.id);
+  if (!d) {
+    d = await api.lyrics({ artist: t.artist, title: t.title, album: t.album || '', duration: Math.round(t.duration || 0), track: t.source === 'spotify' ? '' : t.id })
+      .catch(() => ({ found: false, error: true }));
+    if (!d.error) lyricsCache.set(t.id, d);
+  }
+  if (String(player.current?.id) !== String(t.id) || !d.found || !d.synced) return;
+  if (showDe() && !d.trans) {
+    const tr = await api.lyricsDe(t.artist, t.title).catch(() => null);
+    if (tr && !tr.error) d.trans = tr;
+  }
+  if (String(player.current?.id) !== String(t.id)) return;
+  const lines = lyricLines(d);
+  const de = showDe() && Array.isArray(d.trans?.lines) ? d.trans.lines : [];
+  stageLines = lines.map((l, i) => ({ ...l, de: de[i] || '' })).filter((l) => l.t != null && l.text);
+  stageLast = -2;
+  updateStage();
+}
+
+function updateStage() {
+  const el = content.querySelector('#stage');
+  if (!el || !player.current) return;
+  const { pos, dur } = player.time();
+  const bar = el.querySelector('.stage-prog span');
+  if (bar) bar.style.width = `${dur ? Math.min(100, (pos / dur) * 100) : 0}%`;
+  if (!stageLines?.length) return;
+  let i = -1;
+  for (let k = 0; k < stageLines.length; k++) { if (stageLines[k].t <= pos + 0.3) i = k; else break; }
+  // Vor der ersten Zeile und in langen Pausen (über 12 s bis zur nächsten Zeile) die Interpreten-Infos zeigen.
+  const gap = i >= 0 && stageLines[i + 1] && stageLines[i + 1].t - stageLines[i].t > 12 && pos - stageLines[i].t > 8;
+  const show = i >= 0 && !gap ? i : -1;
+  if (show === stageLast) return;
+  stageLast = show;
+  const ly = el.querySelector('.stage-lyric'), facts = el.querySelector('.stage-facts');
+  if (!ly || !facts) return;
+  if (show < 0) { ly.hidden = true; facts.hidden = false; return; }
+  const l = stageLines[show];
+  ly.querySelector('.cur').textContent = l.text;
+  ly.querySelector('.de').textContent = l.de && l.de !== l.text ? l.de : '';
+  ly.querySelector('.nxt').textContent = stageLines[show + 1]?.text || '';
+  ly.hidden = false;
+  facts.hidden = true;
+  ly.classList.remove('in');
+  void ly.offsetWidth;
+  ly.classList.add('in');
+}
+
 // ---------------------------------------------------------------- Playlists
 
 function connectPrompt(what) {
@@ -1591,6 +1881,7 @@ async function viewPlaylist(r) {
         ${p.description ? `<span class="muted">${esc(p.description.replace(/<[^>]+>/g, ''))}</span>` : ''}
         <span class="muted">${[p.owner, `${tracks.length} Titel`, fmtDuration(tracks.reduce((s, t) => s + (t.duration || 0), 0))].filter(Boolean).map(esc).join(' · ')}</span>
       </div>
+      ${STAGE}
     </div>
     <div class="row album-actions">
       <button class="btn primary" data-act="play"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>Abspielen</button>
@@ -1625,6 +1916,7 @@ async function viewPlaylist(r) {
   content.querySelector('[data-act=shuffle]').onclick = () => { if (!player.shuffle) player.toggleShuffle(); player.playList(tracks, Math.floor(Math.random() * tracks.length)); };
   content.querySelector('[data-act=queue]').onclick = () => { player.enqueue(tracks, false); toast(`„${p.name}“ steht in der Warteschlange.`); };
   markPlaying();
+  mountStage(coverSrc({ id: 'pl:' + p.id, image: p.image }, 600));
 }
 
 /** Fremde Playlists (z. B. von Radiosendern oder Spotify selbst): Spotify gibt deren Titel
@@ -1822,6 +2114,9 @@ player.addEventListener('state', updatePlayState);
 player.addEventListener('queue', () => { updatePlayState(); if (current.view === 'wiedergabe') viewPlayer(parseHash()); });
 player.addEventListener('time', updateTime);
 player.addEventListener('time', updateLyric);
+player.addEventListener('time', updateStage);
+player.addEventListener('track', renderStage);
+player.addEventListener('state', stageState);
 player.addEventListener('error', (e) => toast(e.message || 'Wiedergabe nicht möglich.'));
 
 $('#btn-play').onclick = () => player.toggle();
