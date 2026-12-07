@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS loudness(path TEXT PRIMARY KEY, mtime REAL, lufs REAL
 -- Dateien, die sich beim Einlesen nicht lesen ließen (für die Aufräumliste)
 CREATE TABLE IF NOT EXISTS bad_files(path TEXT PRIMARY KEY, error TEXT, at REAL);
 
+-- Einstellungen der Oberfläche (Sortierung, Lautstärke, Farbschema …), für alle Geräte gleich
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,

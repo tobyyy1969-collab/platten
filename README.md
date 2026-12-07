@@ -70,6 +70,89 @@ Unter „Klang“ (Mac: Seitenleiste, iPhone: Mehr) gibt es Lautstärkeangleich 
 
 Zeigt Alben ohne Cover, ohne Jahr, mögliche Duplikate (gleiches Album unter anderem Namen, Titel doppelt im Album) und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
 
+### Meine Änderungen und Sicherung
+
+Alles, was du in der App änderst, steht zusätzlich als lesbare Datei in `data/meine-aenderungen/`:
+
+```
+alben/<Ordner>.json        je Albumordner: Datei, Feld, alter Wert, neuer Wert, Datum
+                           (Tags aus dem Tag-Editor, Cover, Art, Kategorie, MusicBrainz-Übernahmen)
+app/kategorien.json        Kategorien angelegt, umbenannt, gelöscht
+app/spotify-alben.json     Art und Kategorie von Spotify-Alben
+cover/                     hochgeladene Cover (und das Cover davor, für „Rückgängig“)
+ausgangsstand/<Datum>.json Ist-Stand aller Tags beim ersten Start mit dem Protokoll
+einstellungen.json         Sortierung, Filter, Lautstärke, Klang, Farbschema, Bühne, Liedtext-Übersetzung
+```
+
+Dateien heißen dort so, wie sie im Musikordner liegen (`flac/Interpret/Album/01.flac`), unabhängig vom Server.
+
+Die Seite **Sicherung** (Mac: Seitenleiste, iPhone: Mehr) zeigt die letzte Sicherung, die letzte Cloud-Spiegelung
+(mit Fehlermeldung), die Größe und alle Änderungen mit „Rückgängig“. Dort gibt es auch **„Änderungen erneut anwenden“**:
+Wurde die Musik-SSD aus einer älteren Sicherung zurückgespielt, vergleicht BulldogBeats die Dateien mit dem Protokoll,
+zeigt die Abweichungen und schreibt erst nach „Ausgewählte in die Dateien schreiben“. Mit „Auch den Ausgangsstand
+einbeziehen“ kommen auch Änderungen von vor dem Protokoll zurück.
+
+Jede Nacht um 3:30 Uhr legt BulldogBeats ein Archiv in `data/backup/` an (Datenbank über die SQLite-Backup-Funktion
+plus `meine-aenderungen`). Die letzten 30 bleiben. Ist die Cloud eingerichtet, werden danach `meine-aenderungen` und
+die Archive gespiegelt, nie Musik, `.env`, Passwörter oder Anmeldungen. Sind es über 1 GB, lädt BulldogBeats nichts
+hoch und warnt auf der Seite Sicherung. Einstellen in der `.env`: `BACKUP_TIME`, `BACKUP_KEEP`, `CLOUD_MAX_GB`.
+
+### Cloud-Sicherung einrichten (einmalig, rclone und Google Drive)
+
+rclone ist im BulldogBeats-Container schon enthalten. Die Anmeldung bei Google braucht einmal einen Browser,
+deshalb geht es zur Hälfte auf dem Mac.
+
+1. **Auf dem Mac** rclone installieren (Terminal): `sudo -v ; curl https://rclone.org/install.sh | sudo bash`
+   (oder mit Homebrew: `brew install rclone`).
+2. **Auf plexroon** die Einrichtung starten:
+   ```bash
+   ssh juergen@192.168.178.20
+   cd ~/bulldogbeats && git pull && docker compose up -d --build
+   docker compose exec bulldogbeats rclone config
+   ```
+   Antworten: `n` (neue Verbindung) → Name `gdrive` → Speicher `drive` (Google Drive) →
+   client_id und client_secret leer lassen (Enter) → scope `drive.file` (nur Dateien, die rclone selbst anlegt) →
+   service_account_file leer → „Edit advanced config?“ `n` → „Use web browser to automatically authenticate?“ **`n`**.
+3. rclone zeigt jetzt eine Zeile `rclone authorize "drive" "…"`. Diese Zeile **auf dem Mac** ins Terminal kopieren
+   und ausführen. Es öffnet sich der Browser: mit dem Google-Konto anmelden und erlauben. Im Mac-Terminal erscheint
+   ein langer Text zwischen `--->` und `<---End paste`.
+4. Diesen Text **auf plexroon** bei `config_token>` einfügen → „Configure this as a Shared Drive?“ `n` → `y` (Keep) → `q`.
+5. Prüfen: in der App unter Sicherung „Jetzt sichern“. Nach kurzer Zeit steht dort „Cloud-Spiegelung ✓“, und in
+   Google Drive gibt es den Ordner **BulldogBeats-Sicherung** mit `meine-aenderungen` und `backup`.
+
+Die Anmeldung liegt in `data/rclone/rclone.conf` auf dem Server. Sie wird nie gesichert oder hochgeladen.
+Mit NordVPN auf dem Mac kann Schritt 3 scheitern: dann NordVPN kurz ausschalten.
+
+## Umzug und Wiederherstellung
+
+So bekommt ein neuer Server (oder plexroon nach einer neuen Festplatte) Datenbank, Änderungen und Einstellungen
+aus der Cloud zurück:
+
+1. Docker installieren, BulldogBeats holen und einrichten wie oben unter „Installation auf dem Server“
+   (`git clone`, danach `git checkout claude/project-thread-x0skli`, solange BulldogBeats auf diesem Zweig lebt;
+   `.env` anlegen mit FLAC_DIR, MUSIC_MODE=rw usw.). Dann `mkdir -p data`, damit der Ordner dir gehört.
+   **Noch nicht starten.**
+2. Bild bauen und die Cloud wie oben einrichten, nur mit `run` statt `exec`, weil die App noch nicht läuft:
+   ```bash
+   docker compose build
+   docker compose run --rm --no-deps bulldogbeats rclone config
+   ```
+3. Wiederherstellen (holt die Archive aus „BulldogBeats-Sicherung“, nimmt das neueste und ergänzt die neuesten
+   Änderungen aus der Cloud):
+   ```bash
+   docker compose run --rm --no-deps bulldogbeats python -m app.backup wiederherstellen
+   ```
+   Eine vorhandene Datenbank wird dabei nicht gelöscht, sondern in `bulldogbeats.db.vorher-<Zeit>` umbenannt.
+   Ein bestimmtes Archiv: `… python -m app.backup wiederherstellen /data/backup/bulldogbeats-sicherung-2026-12-07_0330.tar.gz`.
+4. Starten: `docker compose up -d`. Die Einstellungen (Sortierung, Lautstärke, Farbschema …) kommen mit der
+   Datenbank zurück, jedes Gerät übernimmt sie beim nächsten Öffnen. Spotify und Tidal musst du auf jedem Gerät neu
+   verbinden, diese Anmeldungen liegen absichtlich nur im Browser.
+5. Ist die Musik-SSD älter als die Sicherung: in der App unter Sicherung „Vorschau erstellen“, prüfen,
+   „Ausgewählte in die Dateien schreiben“.
+
+Ohne Cloud geht es auch: ein Archiv aus `data/backup/` auf den neuen Server nach `~/bulldogbeats/data/backup/` kopieren
+und Schritt 3 ausführen. Das Archiv ist ein normales `.tar.gz`; darin liegen `bulldogbeats.db` und `meine-aenderungen/`.
+
 ### Auf dem iPhone als App
 
 Die https-Adresse in Safari öffnen, Teilen-Knopf, „Zum Home-Bildschirm“.
@@ -85,7 +168,7 @@ git pull && docker compose up -d --build
 ```
 backend/app/      Python (FastAPI): Einlesen, Datenbank (SQLite), Cover, Streaming
 web/              die App (HTML, CSS, JavaScript, ohne Build-Schritt)
-data/             Datenbank und Cover-Zwischenspeicher (entsteht beim Start)
+data/             Datenbank, Cover-Zwischenspeicher, meine-aenderungen/, backup/, rclone/ (entsteht beim Start)
 ```
 
-Die Musikdateien werden in Stufe 1 nur gelesen, nie verändert.
+Die Musikdateien werden nur geändert, wenn in der `.env` MUSIC_MODE=rw steht (Tag-Editor, Cover, „Änderungen erneut anwenden“, „Rückgängig“).

@@ -115,10 +115,51 @@ export const api = {
   lyricsDe: (artist, title) => get(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),
 };
 
+/* Einstellungen liegen im Browser und zusätzlich auf dem Server, damit jedes Gerät (und ein neuer Mac)
+   dieselben hat. Beim Start gewinnt der Server. Spotify-/Tidal-Anmeldungen bleiben nur im Browser. */
+export const SYNCED = ['sort', 'filter', 'source', 'volume', 'rg', 'rgPre', 'xfade', 'xfAlbum', 'theme', 'stageMode', 'stageAuto', 'lyricsDe'];
+const pending = {};
+let pendingTimer;
+function pushSettings() {
+  const body = { ...pending };
+  for (const k of Object.keys(pending)) delete pending[k];
+  fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true })
+    .catch(() => Object.assign(pending, body, { ...pending }));
+}
+addEventListener('pagehide', () => { if (Object.keys(pending).length) { clearTimeout(pendingTimer); pushSettings(); } });
+
 export const store = {
   get(key, def) { try { const v = localStorage.getItem('bb.' + key); return v === null ? def : JSON.parse(v); } catch { return def; } },
-  set(key, val) { try { localStorage.setItem('bb.' + key, JSON.stringify(val)); } catch { /* privat */ } },
+  set(key, val) {
+    try { localStorage.setItem('bb.' + key, JSON.stringify(val)); } catch { /* privat */ }
+    if (SYNCED.includes(key)) {
+      pending[key] = val ?? null;
+      clearTimeout(pendingTimer);
+      pendingTimer = setTimeout(pushSettings, 800);
+    }
+  },
 };
+
+/** Beim Start: Einstellungen vom Server holen (höchstens 2,5 s warten, sonst die des Browsers nehmen). */
+async function loadServerSettings() {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 2500);
+  try {
+    const r = await fetch('/api/settings', { signal: ctl.signal, cache: 'no-store' });
+    if (!r.ok) return;
+    const server = await r.json();
+    const missing = {};
+    for (const k of SYNCED) {
+      if (k in server) { try { localStorage.setItem('bb.' + k, JSON.stringify(server[k])); } catch { /* privat */ } }
+      else { const v = store.get(k, undefined); if (v !== undefined) missing[k] = v; }
+    }
+    // Erstes Gerät nach dem Update: seine bisherigen Einstellungen auf den Server bringen
+    if (Object.keys(missing).length) { Object.assign(pending, missing); pushSettings(); }
+    const th = server.theme;
+    if (th === 'light' || th === 'dark') document.documentElement.dataset.theme = th;
+  } catch { /* Server nicht erreichbar: Einstellungen des Browsers */ } finally { clearTimeout(t); }
+}
+await loadServerSettings();
 
 export const collator = new Intl.Collator('de', { sensitivity: 'base', numeric: true });
 

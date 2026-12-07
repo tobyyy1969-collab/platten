@@ -93,3 +93,32 @@ def set_picture(path: str, fmt: str, jpeg: bytes, width: int, height: int) -> No
     t.delall("APIC")
     t.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=jpeg))
     t.save(path)
+
+
+def clear_pictures(path: str, fmt: str) -> None:
+    if fmt == "FLAC":
+        f = FLAC(path)
+        f.clear_pictures()
+        f.save()
+        return
+    try:
+        t = ID3(path)
+    except ID3NoHeaderError:
+        return
+    t.delall("APIC")
+    t.save(path)
+
+
+def get_picture(path: str, fmt: str) -> bytes | None:
+    """Eingebettetes Vorderseiten-Cover (für „Rückgängig“ beim Cover-Tausch)."""
+    try:
+        if fmt == "FLAC":
+            pics = FLAC(path).pictures
+            front = [p for p in pics if p.type == 3] or pics
+            return front[0].data if front else None
+        t = ID3(path)
+        apic = t.getall("APIC")
+        front = [p for p in apic if p.type == 3] or apic
+        return front[0].data if front else None
+    except Exception:  # noqa: BLE001
+        return None

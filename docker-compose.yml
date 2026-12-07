@@ -14,6 +14,13 @@ services:
       TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
       # Passwort für den Zugang von unterwegs (Tailscale Funnel). Zu Hause nie nötig.
       ZUGANG_PASSWORT: ${ZUGANG_PASSWORT:-}
+      TZ: ${TZ:-Europe/Berlin}
+      # Nächtliche Sicherung nach data/backup (Uhrzeit, Anzahl Stände) und Spiegelung mit rclone
+      BACKUP_TIME: ${BACKUP_TIME:-03:30}
+      BACKUP_KEEP: ${BACKUP_KEEP:-30}
+      CLOUD_REMOTE: ${CLOUD_REMOTE:-gdrive}
+      CLOUD_FOLDER: ${CLOUD_FOLDER:-BulldogBeats-Sicherung}
+      CLOUD_MAX_GB: ${CLOUD_MAX_GB:-1}
     volumes:
       # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
       - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}

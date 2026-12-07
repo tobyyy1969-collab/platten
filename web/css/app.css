@@ -599,3 +599,24 @@ h2.sec { font-size: 18px; margin: 0 0 10px; }
 /* Nur wenn neben Cover und Titel genug Platz ist (Mac-Fenster breit genug) */
 @media (max-width: 1240px) { .album-head .stage { display: none; } }
 @media (max-width: 1520px) { .stage-float, .stage-art { width: 150px; } .stage-art { margin-right: 36px; } }
+
+/* Sicherung und Änderungsprotokoll */
+.bk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; max-width: 1100px; }
+.bk-grid .box { line-height: 1.5; }
+.bk-ok { color: #2E7D32; font-weight: 600; }
+.bk-warn { color: var(--accent); font-weight: 600; line-height: 1.5; }
+.bk-list { display: flex; flex-direction: column; gap: 6px; max-width: 1100px; }
+.bk-row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; background: var(--card); border-radius: 10px; padding: 9px 14px; }
+.bk-row.undone { opacity: 0.55; }
+.bk-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bk-meta { font-size: 12.5px; }
+.bk-where { font-weight: 600; overflow-wrap: anywhere; font-size: 14px; }
+.bk-vals { font-size: 14px; overflow-wrap: anywhere; }
+.bk-table { max-width: 1100px; max-height: 60vh; overflow: auto; background: var(--card); border-radius: 10px; }
+.bk-table table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.bk-table th { position: sticky; top: 0; background: var(--card); text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.bk-table td { padding: 6px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.bk-table td.f { overflow-wrap: anywhere; min-width: 200px; }
+.bk-table tr.bad td { color: var(--muted); }
+:root[data-theme="dark"] .bk-ok { color: #7BC47F; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .bk-ok { color: #7BC47F; } }
