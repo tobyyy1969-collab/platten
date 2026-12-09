@@ -1,8 +1,9 @@
 // BulldogBeats – Oberfläche
-import { api, badges, collator, coverHtml, coverSrc, esc, fmtDuration, fmtTime, initials, colorsFor, setVersion, sortName, store } from './lib.js';
+import { api, badges, collator, coverHtml, coverSrc, esc, fmtDuration, fmtTime, initials, colorsFor, setVersion, shared, sortName, store } from './lib.js';
 import { Player, IOS, soundSupported } from './player.js';
 import * as spotify from './spotify.js';
 import * as tidal from './tidal.js';
+import * as importer from './importer.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -179,13 +180,13 @@ async function route() {
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
   const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
-  const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
+  const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -1815,7 +1816,7 @@ async function viewPlaylists(r) {
     <span class="t1">${esc(p.name)}</span><span class="t2">${p.count} Titel${p.mine ? '' : ' · ' + esc(p.owner || '')}</span></a>`;
   content.innerHTML = `<div class="stack" style="gap:24px">
     <div class="row" style="gap:18px;justify-content:space-between"><h1 class="page">Playlists</h1>
-      <div class="row"><button class="btn" data-act="reload">Neu laden</button><button class="btn primary" data-act="new">Neue Playlist</button></div></div>
+      <div class="row"><button class="btn" data-act="reload">Neu laden</button><a class="btn" href="#/import">Gespeicherte übernehmen</a><button class="btn primary" data-act="new">Neue Playlist</button></div></div>
     <span class="muted">Deine Spotify-Playlists. Was du hier anlegst, landet auch bei Spotify.</span>
     ${list.length ? `<div class="grid">${list.map(tile).join('')}</div>` : '<p class="muted">Noch keine Playlists.</p>'}
     ${tdSection}
@@ -2039,6 +2040,197 @@ async function viewCleanup(r) {
     <p class="muted" style="margin:0 0 16px;max-width:720px;line-height:1.55">${hint}${tab === 'bad_files' && ld?.pending ? ` Der Server prüft noch etwa ${nf.format(ld.pending)} Titel.` : ''}</p>
     <div class="clean-list">${panes[tab]()}</div>`;
   $$('[data-ctab]', content).forEach((b) => b.addEventListener('click', () => { location.hash = `#/aufraeumen?tab=${b.dataset.ctab}`; }));
+}
+
+// ---------------------------------------------------------------- Gespeicherte Playlists übernehmen
+// Dateien aus Apple Music/iTunes (Text, XML, M3U) → jeden Titel bei Spotify suchen → Spotify-Playlist.
+
+const imp = { lists: [], running: false, stop: false, note: '' };
+let impPaint = 0;
+
+/** Titel bei Spotify suchen, Ergebnis für alle Geräte merken (ein Titel steht oft in mehreren Playlists). */
+function impMatch(t) {
+  const key = `sp:imp:${importer.simple(t.artist)}|${importer.simple(t.title)}|${Math.round((t.duration || 0) / 5)}`;
+  // kleine Pause vor jeder Suche, damit Spotify nicht bremst
+  const search = async (q) => { await new Promise((ok) => setTimeout(ok, 150)); return spotify.call('/search', { query: { q, type: 'track', limit: 10, market: 'from_token' } }); };
+  return shared(key, 60, () => importer.matchTrack(t, search), { local: false });
+}
+
+async function impAddFiles(files) {
+  const picked = [...files].filter((f) => importer.isPlaylistFile(f.name));
+  if (!picked.length) { toast('Keine Playlist-Dateien dabei (erkannt werden .txt, .xml, .m3u, .m3u8 und .csv).'); return; }
+  let added = 0, empty = 0;
+  for (const f of picked) {
+    try {
+      const lists = importer.parse(importer.decode(await f.arrayBuffer()), f.name);
+      for (const l of lists) {
+        if (!l.tracks.length) { empty++; continue; }
+        if (imp.lists.some((x) => x.name === l.name && x.tracks.length === l.tracks.length)) continue;
+        imp.lists.push({ ...l, file: f.webkitRelativePath || f.name, results: [], pick: true, created: null });
+        added++;
+      }
+    } catch (e) { console.error(e); empty++; }
+  }
+  imp.lists.sort((a, b) => collator.compare(a.name, b.name));
+  toast(`${added} Playlist${added === 1 ? '' : 's'} eingelesen${empty ? `, ${empty} Datei${empty === 1 ? '' : 'en'} ohne lesbare Titel` : ''}.`);
+  viewImport(parseHash());
+}
+
+function impStats(l) {
+  const c = { sicher: 0, unsicher: 0, fehlt: 0 };
+  for (const r of l.results) if (r) c[r.status]++;
+  return c;
+}
+const impDone = (l) => l.results.length === l.tracks.length && l.results.every(Boolean);
+
+async function impRun() {
+  if (imp.running) return;
+  imp.running = true; imp.stop = false; imp.note = '';
+  viewImport(parseHash());
+  try {
+    for (const l of imp.lists) {
+      if (!l.pick || l.created) continue;
+      for (let i = 0; i < l.tracks.length; i++) {
+        if (imp.stop) return;
+        if (l.results[i]) continue;
+        const r = await impMatch(l.tracks[i]);
+        l.results[i] = { ...r, use: r.status === 'sicher' };
+        if (Date.now() - impPaint > 500) { impPaint = Date.now(); impRefresh(); }
+      }
+    }
+  } catch (e) {
+    imp.note = e.status === 429 ? e.message + ' Danach einfach wieder „Weiter suchen“ drücken; Gefundenes bleibt erhalten.' : 'Suche angehalten: ' + e.message;
+  } finally {
+    imp.running = false;
+    impRefresh();
+  }
+}
+
+function impRefresh() {
+  const r = parseHash();
+  if (current.view === 'import' && !$('.sheet-back')) viewImport(r);
+}
+
+async function impCreate(l) {
+  const uris = [...new Set(l.results.filter((r) => r && r.use && r.uri).map((r) => r.uri))];
+  if (!uris.length) { toast(`„${l.name}“: kein Titel ausgewählt.`); return false; }
+  const p = await spotify.createPlaylist(l.name);
+  await spotify.addToPlaylist(p.id, uris);
+  l.created = p.id;
+  playlistCache = null;
+  return uris.length;
+}
+
+async function viewImport(r) {
+  const head = `<a class="imp-back" href="#/playlists">‹ Playlists</a>`;
+  if (!spotify.isConnected()) { content.innerHTML = `${head}<h1 class="page">Playlists übernehmen</h1>${connectPrompt('Die neuen Playlists')}`; return; }
+  if (r.arg !== '' && imp.lists[+r.arg]) return viewImportList(r, imp.lists[+r.arg], +r.arg);
+  let mine = [];
+  try { mine = (await loadPlaylists()).filter((p) => p.mine).map((p) => p.name); } catch { /* egal */ }
+  if (current.view !== 'import') return;
+  const touch = matchMedia('(pointer: coarse)').matches;
+  const row = (l, i) => {
+    const s = impStats(l), n = l.results.filter(Boolean).length, done = impDone(l);
+    const exists = !l.created && mine.includes(l.name);
+    const state = l.created ? `<b class="imp-ok">Bei Spotify angelegt</b> · <a href="#/playlist/${encodeURIComponent(l.created)}">öffnen</a>`
+      : n ? `${done ? '' : `Sucht … ${nf.format(n)} von ${nf.format(l.tracks.length)} · `}<span class="imp-ok">${nf.format(s.sicher)} gefunden</span>${s.unsicher ? ` · <span class="imp-maybe">${nf.format(s.unsicher)} unsicher</span>` : ''}${s.fehlt ? ` · <span class="imp-miss">${nf.format(s.fehlt)} nicht bei Spotify</span>` : ''}`
+      : 'noch nicht gesucht';
+    return `<div class="clean-row">
+      <div class="clean-main"><label class="imp-check"><input type="checkbox" data-pick="${i}"${l.pick ? ' checked' : ''}${l.created ? ' disabled' : ''}> <b>${esc(l.name)}</b></label>
+        <span class="muted">${nf.format(l.tracks.length)} Titel · ${esc(l.file)}${exists ? ' · <span class="imp-maybe">Eine Playlist mit diesem Namen gibt es bei Spotify schon</span>' : ''}</span>
+        <span class="muted">${state}</span>
+        ${n && !done ? `<progress max="${l.tracks.length}" value="${n}" class="imp-progress"></progress>` : ''}</div>
+      <div class="clean-act">${n ? `<a class="btn" href="#/import/${i}">Titel ansehen</a>` : ''}${done && !l.created ? ` <button class="btn primary" data-create="${i}">Anlegen</button>` : ''}</div></div>`;
+  };
+  const anyOpen = imp.lists.some((l) => l.pick && !l.created && !impDone(l));
+  const ready = imp.lists.filter((l) => l.pick && !l.created && impDone(l));
+  content.innerHTML = `${head}
+    <h1 class="page">Playlists übernehmen</h1>
+    <p class="muted" style="max-width:720px;line-height:1.6">Wähle gespeicherte Playlists aus Apple Music oder iTunes (Export als Text, XML oder M3U), gern auch einen ganzen Ordner. BulldogBeats sucht jeden Titel bei Spotify und legt daraus eine Spotify-Playlist an, die dann hier unter Playlists steht. Was es bei Spotify nicht gibt, siehst du unter „Titel ansehen“.</p>
+    <div class="imp-drop" data-drop>
+      <div class="row" style="gap:10px;flex-wrap:wrap;justify-content:center">
+        <button class="btn" data-files>Dateien wählen</button>${touch ? '' : '<button class="btn" data-folder>Ganzen Ordner wählen</button>'}
+      </div>
+      ${touch ? '' : '<span class="muted">oder Dateien hierher ziehen</span>'}
+      <input type="file" data-in-files multiple accept=".txt,.xml,.m3u,.m3u8,.csv,.tsv,text/plain" hidden>
+      <input type="file" data-in-folder webkitdirectory multiple hidden>
+    </div>
+    ${imp.lists.length ? `
+      <div class="row" style="gap:10px;flex-wrap:wrap;margin:22px 0 12px">
+        ${imp.running ? '<button class="btn" data-stop>Anhalten</button>' : anyOpen ? `<button class="btn primary" data-run>${imp.lists.some((l) => l.results.length) ? 'Weiter suchen' : 'Bei Spotify suchen'}</button>` : ''}
+        ${!imp.running && ready.length ? `<button class="btn${anyOpen ? '' : ' primary'}" data-create-all>${ready.length === 1 ? 'Playlist anlegen' : `Alle ${ready.length} anlegen`}</button>` : ''}
+        <button class="btn" data-sel-all>Alle auswählen</button><button class="btn" data-sel-none>Keine</button>
+        ${imp.running ? '' : '<button class="btn" data-clear>Liste leeren</button>'}
+      </div>
+      ${imp.note ? `<p class="imp-note">${esc(imp.note)}</p>` : ''}
+      ${imp.running ? '<p class="muted" style="margin:0 0 12px">Spotify erlaubt nur eine gewisse Zahl Anfragen pro Minute; bei vielen Titeln dauert es ein paar Minuten. Die Seite kannst du offen lassen, auch während Musik läuft.</p>' : ''}
+      <div class="clean-list">${imp.lists.map(row).join('')}</div>` : ''}`;
+  const fin = $('[data-in-files]', content), dir = $('[data-in-folder]', content);
+  $('[data-files]', content).onclick = () => fin.click();
+  if ($('[data-folder]', content)) $('[data-folder]', content).onclick = () => dir.click();
+  fin.onchange = () => impAddFiles(fin.files);
+  dir.onchange = () => impAddFiles(dir.files);
+  const drop = $('[data-drop]', content);
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); impAddFiles(e.dataTransfer.files); });
+  $$('[data-pick]', content).forEach((c) => c.addEventListener('change', () => { imp.lists[+c.dataset.pick].pick = c.checked; viewImport(r); }));
+  const act = (sel, fn) => { const b = $(sel, content); if (b) b.onclick = fn; };
+  act('[data-run]', impRun);
+  act('[data-stop]', () => { imp.stop = true; });
+  act('[data-sel-all]', () => { imp.lists.forEach((l) => { l.pick = true; }); viewImport(r); });
+  act('[data-sel-none]', () => { imp.lists.forEach((l) => { l.pick = false; }); viewImport(r); });
+  act('[data-clear]', () => { imp.lists = []; imp.note = ''; viewImport(r); });
+  act('[data-create-all]', async (e) => {
+    e.target.disabled = true;
+    let ok = 0;
+    for (const l of ready) {
+      try { if (await impCreate(l)) ok++; } catch (err) { toast(`„${l.name}“ anlegen: ${err.message}`); break; }
+    }
+    if (ok) toast(`${ok} Playlist${ok === 1 ? '' : 's'} bei Spotify angelegt.`);
+    viewImport(r);
+  });
+  $$('[data-create]', content).forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    const l = imp.lists[+b.dataset.create];
+    try { const n = await impCreate(l); if (n) toast(`„${l.name}“ mit ${nf.format(n)} Titeln bei Spotify angelegt.`); } catch (err) { toast('Anlegen: ' + err.message); }
+    viewImport(r);
+  }));
+}
+
+function viewImportList(r, l, i) {
+  const filter = r.params.get('zeigen') || 'alle';
+  const s = impStats(l);
+  const label = { sicher: 'gefunden', unsicher: 'unsicher', fehlt: 'nicht bei Spotify' };
+  const rows = l.tracks.map((t, k) => ({ t, k, m: l.results[k] })).filter(({ m }) => filter === 'alle' || m?.status === filter);
+  content.innerHTML = `<a class="imp-back" href="#/import">‹ Playlists übernehmen</a>
+    <div class="row" style="gap:16px;justify-content:space-between;flex-wrap:wrap;margin-bottom:8px">
+      <h1 class="page">${esc(l.name)}</h1>
+      <div class="row" style="gap:10px">${l.created ? `<a class="btn" href="#/playlist/${encodeURIComponent(l.created)}">Bei Spotify angelegt · öffnen</a>` : impDone(l) ? '<button class="btn primary" data-create>Playlist bei Spotify anlegen</button>' : ''}
+        ${s.fehlt ? '<button class="btn" data-copy>Fehlende kopieren</button>' : ''}</div>
+    </div>
+    <p class="muted" style="max-width:760px;line-height:1.6;margin-top:0">Angehakte Titel kommen in die Playlist. Unsichere Treffer sind nicht angehakt: Prüfe sie kurz und hake an, was passt. ${l.created ? 'Die Playlist ist schon angelegt; Änderungen hier wirken sich nicht mehr aus.' : ''}</p>
+    <div class="seg" role="group" aria-label="Zeigen" style="margin:4px 0 14px;flex-wrap:wrap">
+      ${[['alle', 'Alle', l.tracks.length], ['sicher', 'Gefunden', s.sicher], ['unsicher', 'Unsicher', s.unsicher], ['fehlt', 'Nicht bei Spotify', s.fehlt]].map(([k, t, n]) => `<button data-z="${k}" aria-pressed="${k === filter}">${t} <span class="muted">${nf.format(n)}</span></button>`).join('')}
+    </div>
+    <div class="imp-list">${rows.map(({ t, k, m }) => `<label class="imp-row ${m ? 'st-' + m.status : ''}">
+        <input type="checkbox" data-use="${k}"${m?.use ? ' checked' : ''}${!m?.uri || l.created ? ' disabled' : ''}>
+        <span class="imp-src"><b>${esc(t.title)}</b><span class="muted">${esc(t.artist)}${t.album ? ` · ${esc(t.album)}` : ''}${t.duration ? ` · ${fmtTime(t.duration)}` : ''}</span></span>
+        <span class="imp-dst">${m?.uri ? `${m.image ? `<img src="${esc(m.image)}" alt="" loading="lazy">` : ''}<span><b>${esc(m.name)}</b><span class="muted">${esc(m.artist)} · ${esc(m.album)} · ${fmtTime(m.duration)}</span></span>` : `<span class="muted">${m ? 'Bei Spotify nicht gefunden' : 'Noch nicht gesucht'}</span>`}</span>
+        <span class="imp-tag">${m ? label[m.status] : ''}</span></label>`).join('') || '<div class="empty">Nichts in dieser Auswahl.</div>'}</div>`;
+  $$('[data-z]', content).forEach((b) => b.addEventListener('click', () => { location.hash = `#/import/${i}?zeigen=${b.dataset.z}`; }));
+  $$('[data-use]', content).forEach((c) => c.addEventListener('change', () => { l.results[+c.dataset.use].use = c.checked; }));
+  const cb = $('[data-create]', content);
+  if (cb) cb.onclick = async () => {
+    cb.disabled = true;
+    try { const n = await impCreate(l); if (n) toast(`„${l.name}“ mit ${nf.format(n)} Titeln bei Spotify angelegt.`); } catch (err) { toast('Anlegen: ' + err.message); cb.disabled = false; return; }
+    viewImportList(r, l, i);
+  };
+  const cp = $('[data-copy]', content);
+  if (cp) cp.onclick = async () => {
+    const txt = l.tracks.filter((t, k) => l.results[k]?.status === 'fehlt').map((t) => `${t.artist} – ${t.title}${t.album ? ` (${t.album})` : ''}`).join('\n');
+    try { await navigator.clipboard.writeText(txt); toast('Liste der fehlenden Titel kopiert.'); } catch { toast('Kopieren ging nicht.'); }
+  };
 }
 
 // ---------------------------------------------------------------- Spotify-Gerät (iPhone: Spotify Connect)
