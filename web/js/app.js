@@ -1186,6 +1186,15 @@ const tdTrackLink = (t, i, sub) => `<a class="track" href="${esc(tidal.listenUrl
 
 // ---------------------------------------------------------------- Tags bearbeiten (schreibt in die Dateien)
 
+/** Ordner, in denen die Dateien liegen (wie auf der Festplatte), mit Anzahl der Titel. */
+function folderList(tr) {
+  const n = new Map();
+  tr.forEach((t) => { if (t.dir) n.set(t.dir, (n.get(t.dir) || 0) + 1); });
+  if (!n.size) return '';
+  return `<div class="tag-folders"><span class="muted">${n.size === 1 ? 'Ordner auf dem Server' : `${n.size} Ordner auf dem Server`}:</span>${[...n].map(([d, c]) =>
+    `<span class="tag-path">${esc(d)}${n.size > 1 ? ` <span class="muted">(${c} Titel)</span>` : ''}</span>`).join('')}</div>`;
+}
+
 const TAG_COMMON = [['album', 'Album'], ['albumartist', 'Album-Interpret'], ['year', 'Jahr'], ['genre', 'Genre']];
 
 async function viewTags(r) {
@@ -1247,6 +1256,7 @@ async function viewTags(r) {
       <h1 class="album-title" style="margin:0">Tags bearbeiten</h1>
       <p class="muted" style="margin:0">Änderungen werden direkt in die Musikdateien geschrieben, ohne Sicherung. Liedtexte in den Dateien bleiben unverändert.</p>
       ${writable ? '' : '<p class="tag-warn">Der Musikordner ist auf dem Server noch schreibgeschützt. Speichern geht erst, wenn er dort freigegeben ist.</p>'}
+      ${folderList(tr)}
       ${merge ? `<p class="tag-merge"><span>Diese ${ids.length} Alben werden beim Speichern zu <b>einem</b> Album zusammengefasst:</span>${titles.map((t, i) => `<span>CD ${i + 1}: ${esc(t)} <button class="link" data-drop="${esc(ids[i])}">entfernen</button></span>`).join('')}</p>` : ''}
     </div>
 
@@ -1297,7 +1307,7 @@ async function viewTags(r) {
           <input data-f="disc" value="${val(t.newDisc)}" inputmode="numeric" aria-label="CD">
           <input data-f="title" value="${val(t.title)}" aria-label="Titel">
           <input data-f="artist" value="${val(t.artist)}" aria-label="Interpret">
-          <span class="file">${multiFormat ? `<b>${esc(t.format)}</b> · ` : ''}${esc(t.file)}</span>
+          <span class="file" title="${val(t.dir ? `${t.dir}/${t.file}` : t.file)}">${multiFormat ? `<b>${esc(t.format)}</b> · ` : ''}${t.dir ? `<span class="dir">${esc(t.dir)}/</span>` : ''}${esc(t.file)}</span>
         </div>`).join('')}
       </div>
     </section>
@@ -1312,7 +1322,7 @@ async function viewTags(r) {
 
   // ---- Zusammenfassen
   $$('[data-drop]', root).forEach((b) => { b.onclick = () => go(ids.filter((x) => x !== b.dataset.drop)); });
-  const relItem = (a) => `<div class="tag-rel"><span><b>${esc(a.title)}</b> <span class="muted">${esc([a.artist, a.year, a.count ? `${a.count} Titel` : '', a.folder].filter(Boolean).join(' · '))}</span></span>
+  const relItem = (a) => `<div class="tag-rel"><span><b>${esc(a.title)}</b>${a.same_title ? ' <span class="tag-same">gleicher Albumname</span>' : ''} <span class="muted">${esc([a.artist, a.year, a.count ? `${a.count} Titel` : ''].filter(Boolean).join(' · '))}</span>${a.path || a.folder ? `<span class="tag-path">${esc(a.path || a.folder)}</span>` : ''}</span>
     <button class="btn" data-add="${esc(a.id)}">Dazunehmen</button></div>`;
   const bindAdd = (el) => $$('[data-add]', el).forEach((b) => { b.onclick = () => go([...ids, b.dataset.add]); });
   Promise.all(ids.map((x) => api.albumRelated(x).catch(() => ({ albums: [] })))).then((res) => {
@@ -1323,7 +1333,7 @@ async function viewTags(r) {
     const sameDir = list.filter((a) => a.same);
     el.innerHTML = list.length
       ? `${sameDir.length > 1 ? `<button class="btn" data-add-all>Alle ${sameDir.length} aus demselben Ordner dazunehmen</button>` : ''}${list.map(relItem).join('')}`
-      : '<span class="muted">Im selben Ordner liegen keine weiteren Alben.</span>';
+      : '<span class="muted">Im selben Ordner liegen keine weiteren Alben, und kein anderes Album heißt genauso.</span>';
     bindAdd(el);
     el.querySelector('[data-add-all]')?.addEventListener('click', () => go([...ids, ...sameDir.map((a) => a.id)]));
   });
