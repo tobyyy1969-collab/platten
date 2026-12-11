@@ -300,6 +300,13 @@ export async function addToPlaylist(id, uris) {
   }
 }
 
+/** Titel an Stelle position gegen eine andere Version tauschen: neue Version dort einfügen, alte entfernen. */
+export async function replaceInPlaylist(id, oldUri, newUri, position) {
+  if (oldUri === newUri) return;
+  await callEither([`/playlists/${id}/items`, `/playlists/${id}/tracks`], { method: 'POST', body: { uris: [newUri], position } });
+  await removeFromPlaylist(id, oldUri);
+}
+
 /** Titel aus einer Playlist entfernen (Spotify entfernt dabei alle Vorkommen dieses Titels). */
 export async function removeFromPlaylist(id, uri) {
   try {
