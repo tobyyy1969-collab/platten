@@ -128,7 +128,8 @@ function filtered(kind, cat) {
   const f = formatsInLibrary().includes(prefs.filter) ? prefs.filter : 'Alle';
   const list = f === 'Alle' ? lib.albums : lib.albums.filter((a) => a.formats.includes(f));
   if (cat) return list.filter((a) => String(a.cat) === String(cat));
-  return kind ? list.filter((a) => a.kind === kind) : list;
+  // Alben mit eigener Unterkategorie (z. B. Solo Deutsch) stehen nur dort, nicht noch einmal unter der Hauptart
+  return kind ? list.filter((a) => a.kind === kind && !catById(a.cat)) : list;
 }
 
 const SORTS = {
@@ -210,7 +211,7 @@ function libraryHeader(view, arg) {
   const parentView = cat ? PARENT_VIEW[cat.parent] : view;
   const kindChips = albumView ? `<div class="chips"><span class="label">Art:</span>${[['alben', 'Alle'], ...Object.entries(KIND_TITLE)].map(([k, l]) => `<button class="chip" data-go="#/${k}" aria-pressed="${parentView === k}">${l}</button>`).join('')}</div>` : '';
   const subs = KIND_VIEWS[parentView] ? cats.filter((c) => c.parent === KIND_VIEWS[parentView]) : [];
-  const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Alle</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}</div>` : '';
+  const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Ohne Unterkategorie</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}</div>` : '';
   const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${prefs.sort === k}">${s.label}</button>`).join('')}</div>` : '';
   const fs = formatsInLibrary();
   const active = fs.includes(prefs.filter) ? prefs.filter : 'Alle';
@@ -685,7 +686,9 @@ async function viewLibrary(r, mem) {
   const view = r.view;
   const list = filtered(KIND_VIEWS[view], view === 'kat' ? r.arg : null);
   const noneOfKind = lib.albums.length && (KIND_VIEWS[view] || view === 'kat') && !list.length
-    ? `<div class="empty"><strong>Hier ist noch nichts.</strong><br>Auf jeder Albumseite kannst du oben einstellen, ob es ein Solo-Album, ein Sampler oder ein Soundtrack ist.</div>` : '';
+    ? `<div class="empty"><strong>Hier ist noch nichts.</strong><br>${KIND_VIEWS[view] && lib.albums.some((a) => a.kind === KIND_VIEWS[view])
+      ? 'Alle Alben dieser Art stehen in einer Unterkategorie, siehe oben.'
+      : 'Auf jeder Albumseite kannst du oben einstellen, ob es ein Solo-Album, ein Sampler oder ein Soundtrack ist.'}</div>` : '';
   content.innerHTML = libraryHeader(view, r.arg) + (noneOfKind || (lib.albums.length ? '<div class="grid" id="grid"></div>' : emptyLibrary()));
   bindHeader();
   if (!lib.albums.length || noneOfKind) return;
