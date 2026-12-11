@@ -10,6 +10,7 @@ import re
 import threading
 import urllib.request
 import time
+from pathlib import Path
 
 import anyio
 
@@ -323,7 +324,17 @@ def album_tags(aid: str):
         raise HTTPException(404, "Album nicht gefunden")
     return {"writable": _writable(rows[0]["path"]), "tracks": [
         {k: r[k] for k in ("id", "format", "title", "artist", "albumartist", "album", "year", "genre", "track", "disc", "compilation")}
-        | {"file": os.path.basename(r["path"]), "folder": scanner.album_dir(r["dir"])} for r in rows]}
+        | {"file": os.path.basename(r["path"]), "folder": scanner.album_dir(r["dir"]), "dir": _rel_dir(r["dir"])} for r in rows]}
+
+
+def _rel_dir(d: str) -> str:
+    """Ordner so, wie Jürgen ihn auf der Festplatte sieht: ab dem Musikordner, z. B. "Bulldogbeats/80er/CD2"."""
+    root = scanner._root(d)
+    try:
+        rel = Path(d).relative_to(root)
+    except ValueError:
+        return d
+    return f"{root.name}/{rel}" if str(rel) != "." else root.name
 
 
 def _writable(path: str) -> bool:
@@ -466,7 +477,8 @@ def album_related(aid: str):
     def add(r, same):
         if r["id"] not in found or same:
             found[r["id"]] = {"id": r["id"], "title": r["title"], "artist": r["artist"], "year": r["year"],
-                              "count": r["track_count"], "folder": os.path.basename(r["d"]), "same": same}
+                              "count": r["track_count"], "folder": os.path.basename(r["d"]), "path": _rel_dir(r["d"]),
+                              "same": same, "same_title": False}
     q = ("SELECT a.id, a.title, a.artist, a.year, a.track_count, MIN(t.dir) AS d FROM tracks t JOIN albums a ON a.id=t.album_id "
          "WHERE (t.dir=? OR substr(t.dir, 1, ?)=?) AND a.id<>? GROUP BY a.id")
     for ad in my_dirs:
@@ -485,7 +497,19 @@ def album_related(aid: str):
             common = len(os.path.commonprefix([mine, other]))
             if (me and me["artist"] == r["artist"] and not scanner.is_various(r["artist"])) or common >= 6:
                 add(r, False)
-    return {"albums": sorted(found.values(), key=lambda x: (x["folder"], x["title"]))[:60]}
+    # Gleicher Albumname in einem anderen Ordner (z. B. ein Titel von "… (CD 2)" liegt woanders)
+    mine_t = con.execute("SELECT title FROM albums WHERE id=?", (aid,)).fetchone()
+    if mine_t and scanner._akey(mine_t[0]):
+        key = scanner._akey(mine_t[0])
+        q2 = ("SELECT a.id, a.title, a.artist, a.year, a.track_count, MIN(t.dir) AS d FROM albums a JOIN tracks t ON t.album_id=a.id "
+              "WHERE a.id<>? GROUP BY a.id")
+        for r in con.execute(q2, (aid,)):
+            if scanner._akey(r["title"]) == key:
+                if r["id"] not in found:
+                    add(r, False)
+                found[r["id"]]["same_title"] = True
+    out = sorted(found.values(), key=lambda x: (not x["same_title"], x["folder"], x["title"]))
+    return {"albums": out[:60]}
 
 
 @app.delete("/api/album/{aid}/mb")
