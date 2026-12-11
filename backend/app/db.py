@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS loudness(path TEXT PRIMARY KEY, mtime REAL, lufs REAL
 -- Dateien, die sich beim Einlesen nicht lesen ließen (für die Aufräumliste)
 CREATE TABLE IF NOT EXISTS bad_files(path TEXT PRIMARY KEY, error TEXT, at REAL);
 
+-- Eigene Titel (FLAC/MP3) in Spotify-Playlists (Jürgen 11.12.2026). Spotify kennt sie nicht, deshalb
+-- merkt sich die App, hinter welchem Spotify-Titel sie stehen (after = Spotify-URI, '' = Anfang, '$end' = Ende).
+CREATE TABLE IF NOT EXISTS playlist_local(
+  id INTEGER PRIMARY KEY, playlist TEXT NOT NULL, path TEXT NOT NULL,
+  after TEXT NOT NULL DEFAULT '', seq REAL NOT NULL, added REAL
+);
+CREATE INDEX IF NOT EXISTS playlist_local_pl ON playlist_local(playlist);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,

@@ -252,12 +252,16 @@ async function spotifyUriFor(t) {
 
 function trackMenu(t) {
   const canPl = spotify.isConnected();
+  const own = isLocal(t);
   sheet(t.title, `
-    <button class="sheet-item" data-m="playlist"${canPl ? '' : ' disabled'}><b>Zur Playlist …</b>${canPl ? '' : '<span class="muted">Dafür mit Spotify verbinden</span>'}</button>
+    ${own ? `<button class="sheet-item" data-m="own"${canPl ? '' : ' disabled'}><b>Zur Playlist …</b><span class="muted">${canPl ? `Deine ${esc(t.format || 'eigene')}-Datei, spielt in BulldogBeats` : 'Dafür mit Spotify verbinden'}</span></button>` : ''}
+    <button class="sheet-item" data-m="playlist"${canPl ? '' : ' disabled'}><b>${own ? 'Spotify-Fassung zur Playlist …' : 'Zur Playlist …'}</b>${canPl ? (own ? '<span class="muted">Sucht den Titel bei Spotify, dann auch in der Spotify-App</span>' : '') : '<span class="muted">Dafür mit Spotify verbinden</span>'}</button>
     <button class="sheet-item" data-m="next"><b>Als Nächstes spielen</b></button>
     <button class="sheet-item" data-m="queue"><b>Zur Warteschlange</b></button>`, (el) => {
     el.querySelector('[data-m=next]').onclick = () => { closeSheet(); player.enqueue([t], true); toast(`„${t.title}“ kommt als Nächstes.`); };
     el.querySelector('[data-m=queue]').onclick = () => { closeSheet(); player.enqueue([t], false); toast(`„${t.title}“ steht in der Warteschlange.`); };
+    const ownBtn = el.querySelector('[data-m=own]');
+    if (ownBtn) ownBtn.onclick = () => addLocalToPlaylistDialog(t);
     el.querySelector('[data-m=playlist]').onclick = async (e) => {
       e.currentTarget.querySelector('b').textContent = 'Suche bei Spotify …';
       const uri = await spotifyUriFor(t);
@@ -2097,6 +2101,53 @@ function newPlaylistDialog(uris = [], label = '') {
   });
 }
 
+const isLocal = (t) => !!t && t.source !== 'spotify' && !t.uri && /^\d+$/.test(String(t.id));
+
+/** Eigene Datei (FLAC/MP3) ans Ende einer eigenen Spotify-Playlist setzen; die App merkt sich den Platz. */
+async function addLocalToPlaylistDialog(t) {
+  let list;
+  try { list = (await loadPlaylists()).filter((p) => p.mine); } catch (e) { toast('Playlists: ' + e.message); return; }
+  const add = async (p) => {
+    await api.plLocalAdd(p.id, { track: t.id, after: '$end' });
+    closeSheet();
+    toast(`„${t.title}“ (${t.format || 'eigene Datei'}) steht jetzt in „${p.name}“. In der Spotify-App siehst du ihn nicht, nur hier.`);
+  };
+  sheet('Zur Playlist hinzufügen', `<button class="sheet-item" data-new><b>Neue Playlist …</b></button>
+    ${list.map((p) => `<button class="sheet-item" data-pl="${esc(p.id)}"><b>${esc(p.name)}</b><span class="muted">${p.count} Spotify-Titel</span></button>`).join('')}`, (el) => {
+    el.querySelector('[data-new]').onclick = () => sheet('Neue Playlist', `<form class="stack" style="gap:12px" data-new-form>
+        <input class="field" name="name" placeholder="Name der Playlist" required autocomplete="off">
+        <button class="btn primary" style="justify-content:center">Anlegen</button></form>`, (el2) => {
+      el2.querySelector('[data-new-form]').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = e.target.name.value.trim();
+        if (!name) return;
+        try { const p = await spotify.createPlaylist(name); playlistCache = null; await add({ id: p.id, name }); } catch (err) { toast('Playlist anlegen: ' + err.message); }
+      });
+      el2.querySelector('input').focus();
+    });
+    $$('[data-pl]', el).forEach((b) => b.addEventListener('click', async () => {
+      try { await add(list.find((x) => x.id === b.dataset.pl)); } catch (e) { toast('Hinzufügen: ' + e.message); }
+    }));
+  });
+}
+
+/** Spotify-Titel und eigene Einträge zu einer Liste zusammenfügen. */
+function mergeLocal(spTracks, entries) {
+  const byAfter = new Map();
+  for (const e of entries) {
+    if (!e.track) continue;
+    const t = { ...e.track, _entry: e.entry };
+    if (!byAfter.has(e.after)) byAfter.set(e.after, []);
+    byAfter.get(e.after).push(t);
+  }
+  const take = (k) => { const v = byAfter.get(k) || []; byAfter.delete(k); return v; };
+  const out = [...take('')];
+  for (const t of spTracks) { out.push(t); if (byAfter.has(t.uri)) out.push(...take(t.uri)); }
+  const end = take('$end');
+  for (const v of byAfter.values()) out.push(...v); // Spotify-Titel inzwischen weg: ans Ende
+  return [...out, ...end];
+}
+
 async function addToPlaylistDialog(uris, label) {
   uris = uris.filter(Boolean);
   if (!uris.length) { toast('Diese Titel gibt es nicht bei Spotify.'); return; }
@@ -2123,7 +2174,7 @@ const spYear = (sp) => parseInt(sp.album?.release_date, 10) || '';
 const KIND_SP = { single: 'Single', album: 'Album', compilation: 'Sampler' };
 
 /** Auswahlfenster mit Versionen eines Titels. want: { title, artist, duration }; onPick(spotifyTrack) tauscht. */
-function versionPicker(want, currentUri, onPick) {
+function versionPicker(want, currentUri, onPick, { own = false, currentId = null } = {}) {
   const start = `${importer.baseTitle(want.title)} ${importer.artistParts(want.artist)[1] || want.artist || ''}`.trim();
   const el = sheet('Andere Version wählen', `<p class="muted" style="margin:0 0 10px;line-height:1.5">Jetzt: <b>${esc(want.title)}</b> · ${esc(want.artist)}${want.album ? ` · ${esc(want.album)}` : ''}${want.duration ? ` · ${fmtTime(want.duration)}` : ''}</p>
     <form data-vq class="row" style="gap:8px;margin-bottom:12px;flex-wrap:nowrap"><input class="field" name="q" value="${esc(start)}" style="flex:1;min-width:0" autocomplete="off" aria-label="Suche"><button class="btn">Suchen</button></form>
@@ -2131,10 +2182,17 @@ function versionPicker(want, currentUri, onPick) {
     <div data-vlist class="ver-list"><p class="muted">Sucht bei Spotify …</p></div>`);
   el.querySelector('.sheet')?.classList.add('wide');
   const list = el.querySelector('[data-vlist]');
-  let found = [];
+  let found = [], mine = [];
   const draw = () => {
-    if (!found.length) { list.innerHTML = '<p class="muted">Keine Treffer. Ändere die Suche, z. B. nur den Titel.</p>'; return; }
-    list.innerHTML = found.map((sp, k) => {
+    if (!found.length && !mine.length) { list.innerHTML = '<p class="muted">Keine Treffer. Ändere die Suche, z. B. nur den Titel.</p>'; return; }
+    const ownHtml = mine.length ? `<span class="kicker" style="margin:2px 0 2px">Aus deiner Sammlung</span>${mine.map((t, k) => {
+      const now = String(t.id) === String(currentId);
+      return `<div class="ver-row${now ? ' now' : ''}">${coverHtml({ id: t.album_id, title: t.album, artist: t.artist }, 120)}
+        <span class="ver-main"><b>${esc(t.title)}</b><span class="muted">${esc(t.artist)}</span>
+          <span class="muted">${esc(t.album || '')}${t.year ? ` · ${t.year}` : ''} · <span class="badge ${esc(t.format)}">${esc(t.format)}</span> · ${fmtTime(t.duration)}</span></span>
+        <span class="ver-act"><button class="btn" data-oplay="${k}" title="Anhören" aria-label="Anhören">▶</button>${now ? '<span class="muted">aktuell</span>' : `<button class="btn primary" data-opick="${k}">Nehmen</button>`}</span></div>`;
+    }).join('')}${found.length ? '<span class="kicker" style="margin:10px 0 2px">Bei Spotify</span>' : ''}` : '';
+    list.innerHTML = ownHtml + found.map((sp, k) => {
       const img = (sp.album?.images ?? []).slice().sort((a, b) => (a.width || 0) - (b.width || 0)).find((i) => (i.width || 0) >= 64)?.url || '';
       const now = sp.uri === currentUri;
       return `<div class="ver-row${now ? ' now' : ''}">
@@ -2144,6 +2202,11 @@ function versionPicker(want, currentUri, onPick) {
         <span class="ver-act"><button class="btn" data-vplay="${k}" title="Anhören" aria-label="Anhören">▶</button>${now ? '<span class="muted">aktuell</span>' : `<button class="btn primary" data-vpick="${k}">Nehmen</button>`}</span></div>`;
     }).join('');
     $$('[data-vplay]', list).forEach((b) => b.addEventListener('click', () => player.playList([spotify.toTrack(found[+b.dataset.vplay])], 0)));
+    $$('[data-oplay]', list).forEach((b) => b.addEventListener('click', () => player.playList([mine[+b.dataset.oplay]], 0)));
+    $$('[data-opick]', list).forEach((b) => b.addEventListener('click', async () => {
+      $$('button', list).forEach((x) => { x.disabled = true; });
+      try { await onPick({ local: mine[+b.dataset.opick] }); closeSheet(); } catch (e) { toast('Tauschen hat nicht geklappt: ' + e.message); draw(); }
+    }));
     $$('[data-vpick]', list).forEach((b) => b.addEventListener('click', async () => {
       $$('button', list).forEach((x) => { x.disabled = true; });
       try { await onPick(found[+b.dataset.vpick]); closeSheet(); } catch (e) { toast('Tauschen hat nicht geklappt: ' + e.message); draw(); }
@@ -2153,6 +2216,12 @@ function versionPicker(want, currentUri, onPick) {
     list.innerHTML = '<p class="muted">Sucht bei Spotify …</p>';
     const qs = [...new Set(first ? [...importer.queries(want), q] : [q])];
     const seen = new Map();
+    if (own) {
+      const res = await api.search(first ? `${importer.baseTitle(want.title)} ${importer.artistParts(want.artist)[1] || want.artist || ''}` : q).catch(() => null);
+      const rateOwn = (t) => (first ? importer.score(want, { name: t.title, artists: [{ name: t.artist }], duration_ms: (t.duration || 0) * 1000 }) : 1);
+      mine = (res?.tracks ?? []).map((t) => ({ t, s: rateOwn(t) })).filter((x) => !first || x.s >= 0.45 || String(x.t.id) === String(currentId))
+        .sort((a, b) => b.s - a.s).slice(0, 8).map((x) => x.t);
+    }
     try {
       for (const one of qs) {
         for (let off = 0; off < 20; off += 10) {
@@ -2185,15 +2254,19 @@ async function viewPlaylist(r) {
     if (current.key === r.key) await lockedPlaylist(r.arg);
     return;
   }
+  const entries = p.mine ? (await api.plLocal(p.id).catch(() => ({ entries: [] }))).entries : [];
   if (current.key !== r.key) return;
-  const tracks = p.tracks;
+  const tracks = mergeLocal(p.tracks, entries);
+  const missing = entries.filter((e) => e.missing).length;
+  const ownCount = tracks.filter((t) => t._entry).length;
   content.innerHTML = `<div class="stack" style="gap:28px">
     <div class="album-head">${coverHtml({ id: 'pl:' + p.id, title: p.name, artist: p.owner || '', image: p.image }, 600)}
       <div class="stack" style="gap:10px;min-width:0">
         <span class="kicker">Playlist</span>
         <h1 class="album-title">${esc(p.name)}</h1>
         ${p.description ? `<span class="muted">${esc(p.description.replace(/<[^>]+>/g, ''))}</span>` : ''}
-        <span class="muted">${[p.owner, `${tracks.length} Titel`, fmtDuration(tracks.reduce((s, t) => s + (t.duration || 0), 0))].filter(Boolean).map(esc).join(' · ')}</span>
+        <span class="muted">${[p.owner, `${tracks.length} Titel`, ownCount ? `davon ${ownCount} aus deiner Sammlung` : '', fmtDuration(tracks.reduce((s, t) => s + (t.duration || 0), 0))].filter(Boolean).map(esc).join(' · ')}</span>
+        ${missing ? `<span class="muted">${missing} eigene${missing === 1 ? 'r' : ''} Titel nicht mehr in der Bibliothek (Datei verschoben oder gelöscht).</span>` : ''}
       </div>
       ${STAGE}
     </div>
@@ -2203,17 +2276,17 @@ async function viewPlaylist(r) {
       <button class="btn" data-act="queue">Zur Warteschlange</button>
     </div>
     <div class="tracks">${tracks.map((t, i) => `<button class="track" data-i="${i}" data-id="${esc(t.id)}"><span class="n">${i + 1}</span>
-      <span class="tt">${esc(t.title)}<span class="ta">${artistLinks(t.artist)} · ${esc(t.album || '')}</span></span><span class="tbtns">${p.mine ? swapBtn(i) : ''}${p.mine ? `<span class="tmenu tminus" role="button" tabindex="0" data-tminus="${i}" aria-label="Aus der Playlist entfernen" title="Aus der Playlist entfernen">−</span>` : ''}${menuBtn(t.id)}</span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
+      <span class="tt">${esc(t.title)}<span class="ta">${t._entry ? `<span class="badge ${esc(t.format)}">${esc(t.format)}</span> ` : ''}${artistLinks(t.artist)} · ${esc(t.album || '')}</span></span><span class="tbtns">${p.mine ? swapBtn(i) : ''}${p.mine ? `<span class="tmenu tminus" role="button" tabindex="0" data-tminus="${i}" aria-label="Aus der Playlist entfernen" title="Aus der Playlist entfernen">−</span>` : ''}${menuBtn(t.id)}</span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
   </div>`;
   tracks.forEach(remember);
   const removeAt = (i) => {
     const t = tracks[i];
     if (!t) return;
-    sheet('Aus der Playlist entfernen', `<p style="margin:0 0 12px;line-height:1.5">„${esc(t.title)}“ von ${esc(t.artist)} aus „${esc(p.name)}“ entfernen? Das gilt auch in Spotify.</p>
+    sheet('Aus der Playlist entfernen', `<p style="margin:0 0 12px;line-height:1.5">„${esc(t.title)}“ von ${esc(t.artist)} aus „${esc(p.name)}“ entfernen?${t._entry ? '' : ' Das gilt auch in Spotify.'}</p>
       <button class="sheet-item" data-yes><b>Entfernen</b></button><button class="sheet-item" data-close-sheet><b>Abbrechen</b></button>`, (el) => {
       el.querySelector('[data-yes]').onclick = async () => {
         closeSheet();
-        try { await spotify.removeFromPlaylist(p.id, t.uri); } catch (e) { toast('Entfernen hat nicht geklappt: ' + e.message); return; }
+        try { if (t._entry) await api.plLocalDel(p.id, t._entry); else await spotify.removeFromPlaylist(p.id, t.uri); } catch (e) { toast('Entfernen hat nicht geklappt: ' + e.message); return; }
         playlistCache = null;
         toast(`„${t.title}“ ist aus „${p.name}“ entfernt.`);
         if (current.key === r.key) viewPlaylist(r);
@@ -2230,12 +2303,20 @@ async function viewPlaylist(r) {
       if (e.type === 'keydown' && e.key !== 'Enter') return;
       e.preventDefault(); e.stopPropagation();
       const i = +el.dataset.tswap, t = tracks[i];
-      versionPicker(t, t.uri, async (sp) => {
-        await spotify.replaceInPlaylist(p.id, t.uri, sp.uri, i);
+      const spBefore = tracks.slice(0, i).filter((x) => !x._entry);
+      versionPicker(t, t.uri, async (pick) => {
+        if (pick.local && t._entry) await api.plLocalAdd(p.id, { track: pick.local.id, replace: t._entry });
+        else if (pick.local) {
+          await api.plLocalAdd(p.id, { track: pick.local.id, after: spBefore.length ? spBefore[spBefore.length - 1].uri : '' });
+          await spotify.removeFromPlaylist(p.id, t.uri);
+        } else if (t._entry) {
+          await spotify.insertInPlaylist(p.id, pick.uri, spBefore.length);
+          await api.plLocalDel(p.id, t._entry);
+        } else await spotify.replaceInPlaylist(p.id, t.uri, pick.uri, spBefore.length);
         playlistCache = null;
-        toast(`Getauscht: jetzt „${sp.name}“ (${sp.album?.name || ''}).`);
+        toast(pick.local ? `Getauscht: jetzt deine ${pick.local.format}-Datei (${pick.local.album || ''}).` : `Getauscht: jetzt „${pick.name}“ (${pick.album?.name || ''}).`);
         if (current.key === r.key) viewPlaylist(r);
-      });
+      }, { own: true, currentId: t._entry ? t.id : null });
     };
     el.addEventListener('click', go);
     el.addEventListener('keydown', go);
@@ -2374,8 +2455,9 @@ let impPaint = 0;
 /** Titel bei Spotify suchen, Ergebnis für alle Geräte merken (ein Titel steht oft in mehreren Playlists). */
 function impMatch(t) {
   const key = `sp:imp:${importer.simple(t.artist)}|${importer.simple(t.title)}|${Math.round((t.duration || 0) / 5)}`;
-  // kleine Pause vor jeder Suche, damit Spotify nicht bremst
-  const search = async (q) => { await new Promise((ok) => setTimeout(ok, 150)); return spotify.call('/search', { query: { q, type: 'track', limit: 10, market: 'from_token' } }); };
+  // Keine Pause per Zeitgeber: Browser bremsen Zeitgeber in Hintergrund-Tabs stark (bis 1 Minute je Titel).
+  // Wird Spotify zu schnell, antwortet es mit 429 und spotify.call wartet selbst.
+  const search = (q) => spotify.call('/search', { query: { q, type: 'track', limit: 10, market: 'from_token' } });
   return shared(key, 60, () => importer.matchTrack(t, search), { local: false });
 }
 
@@ -2422,7 +2504,15 @@ async function impRun() {
       }
     }
   } catch (e) {
-    imp.note = e.status === 429 ? e.message + ' Danach einfach wieder „Weiter suchen“ drücken; Gefundenes bleibt erhalten.' : 'Suche angehalten: ' + e.message;
+    if (e.status === 429 && e.wait) {
+      // Spotify-Sperre abwarten und dann von selbst weitermachen
+      const at = new Date(Date.now() + e.wait * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+      imp.note = `${e.message} Die Suche macht um etwa ${at} Uhr von selbst weiter (Seite offen lassen). Gefundenes bleibt erhalten.`;
+      clearTimeout(imp.resume);
+      imp.resume = setTimeout(() => { if (!imp.stop) impRun(); }, (e.wait + 5) * 1000);
+    } else {
+      imp.note = 'Suche angehalten: ' + e.message + ' Mit „Weiter suchen“ geht es dort weiter, wo sie stehen blieb.';
+    }
   } finally {
     imp.running = false;
     impRefresh();
@@ -2486,7 +2576,7 @@ async function viewImport(r) {
         ${imp.running ? '' : '<button class="btn" data-clear>Liste leeren</button>'}
       </div>
       ${imp.note ? `<p class="imp-note">${esc(imp.note)}</p>` : ''}
-      ${imp.running ? '<p class="muted" style="margin:0 0 12px">Spotify erlaubt nur eine gewisse Zahl Anfragen pro Minute; bei vielen Titeln dauert es ein paar Minuten. Die Seite kannst du offen lassen, auch während Musik läuft.</p>' : ''}
+      ${imp.running ? '<p class="muted" style="margin:0 0 12px">Spotify erlaubt nur eine gewisse Zahl Anfragen pro Minute; bei vielen Titeln dauert es ein paar Minuten. Lass BulldogBeats dabei im Vordergrund: In einem Tab im Hintergrund bremst der Browser die Suche stark.</p>' : ''}
       <div class="clean-list">${imp.lists.map(row).join('')}</div>` : ''}`;
   const fin = $('[data-in-files]', content), dir = $('[data-in-folder]', content);
   $('[data-files]', content).onclick = () => fin.click();
@@ -2500,7 +2590,7 @@ async function viewImport(r) {
   $$('[data-pick]', content).forEach((c) => c.addEventListener('change', () => { imp.lists[+c.dataset.pick].pick = c.checked; viewImport(r); }));
   const act = (sel, fn) => { const b = $(sel, content); if (b) b.onclick = fn; };
   act('[data-run]', impRun);
-  act('[data-stop]', () => { imp.stop = true; });
+  act('[data-stop]', () => { imp.stop = true; clearTimeout(imp.resume); });
   act('[data-sel-all]', () => { imp.lists.forEach((l) => { l.pick = true; }); viewImport(r); });
   act('[data-sel-none]', () => { imp.lists.forEach((l) => { l.pick = false; }); viewImport(r); });
   act('[data-clear]', () => { imp.lists = []; imp.note = ''; viewImport(r); });

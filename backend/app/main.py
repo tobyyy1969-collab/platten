@@ -543,6 +543,56 @@ async def shared_put(key: str, request: Request):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- Eigene Titel in Spotify-Playlists
+
+def _pl_local(pid: str) -> list[dict]:
+    con = db.connect()
+    rows = con.execute(
+        "SELECT p.id AS entry, p.after, p.seq, t.* FROM playlist_local p LEFT JOIN tracks t ON t.path=p.path "
+        "WHERE p.playlist=? ORDER BY p.seq", (pid,)).fetchall()
+    gains = loudness.gains([r for r in rows if r["id"] is not None], album=False)
+    out = []
+    for r in rows:
+        e = {"entry": r["entry"], "after": r["after"], "seq": r["seq"]}
+        if r["id"] is None:
+            e["missing"] = True  # Datei nicht mehr in der Bibliothek
+        else:
+            e["track"] = _track_out(r, gains)
+        out.append(e)
+    return out
+
+
+@app.get("/api/playlist-local/{pid}")
+def playlist_local(pid: str):
+    return {"entries": _pl_local(pid)}
+
+
+@app.post("/api/playlist-local/{pid}")
+async def playlist_local_add(pid: str, request: Request):
+    """Body: {track: <id>, after: <Spotify-URI>|''|'$end', replace: <entry>?} – replace tauscht einen eigenen Eintrag."""
+    b = await request.json()
+    con = db.connect()
+    r = con.execute("SELECT path FROM tracks WHERE id=?", (int(b.get("track") or 0),)).fetchone()
+    if not r:
+        raise HTTPException(404, "Titel nicht gefunden")
+    after = str(b.get("after") or "")
+    with db.writing() as w:
+        if b.get("replace"):
+            w.execute("UPDATE playlist_local SET path=? WHERE id=? AND playlist=?", (r["path"], int(b["replace"]), pid))
+        else:
+            mx = w.execute("SELECT MAX(seq) FROM playlist_local WHERE playlist=?", (pid,)).fetchone()[0] or 0
+            w.execute("INSERT INTO playlist_local(playlist, path, after, seq, added) VALUES(?,?,?,?,?)",
+                      (pid, r["path"], after, mx + 1, time.time()))
+    return {"entries": _pl_local(pid)}
+
+
+@app.delete("/api/playlist-local/{pid}/{entry}")
+def playlist_local_remove(pid: str, entry: int):
+    with db.writing() as w:
+        w.execute("DELETE FROM playlist_local WHERE id=? AND playlist=?", (entry, pid))
+    return {"entries": _pl_local(pid)}
+
+
 @app.get("/api/lyrics")
 def get_lyrics(artist: str, title: str, album: str = "", duration: float = 0, track: int | None = None):
     path = None
