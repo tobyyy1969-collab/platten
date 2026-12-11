@@ -1867,6 +1867,64 @@ async function addToPlaylistDialog(uris, label) {
   });
 }
 
+// ---------------------------------------------------------------- Titel tauschen: andere Version bei Spotify wählen (Jürgen 11.12.2026)
+
+const spYear = (sp) => parseInt(sp.album?.release_date, 10) || '';
+const KIND_SP = { single: 'Single', album: 'Album', compilation: 'Sampler' };
+
+/** Auswahlfenster mit Versionen eines Titels. want: { title, artist, duration }; onPick(spotifyTrack) tauscht. */
+function versionPicker(want, currentUri, onPick) {
+  const start = `${importer.baseTitle(want.title)} ${importer.artistParts(want.artist)[1] || want.artist || ''}`.trim();
+  const el = sheet('Andere Version wählen', `<p class="muted" style="margin:0 0 10px;line-height:1.5">Jetzt: <b>${esc(want.title)}</b> · ${esc(want.artist)}${want.album ? ` · ${esc(want.album)}` : ''}${want.duration ? ` · ${fmtTime(want.duration)}` : ''}</p>
+    <form data-vq class="row" style="gap:8px;margin-bottom:12px;flex-wrap:nowrap"><input class="field" name="q" value="${esc(start)}" style="flex:1;min-width:0" autocomplete="off" aria-label="Suche"><button class="btn">Suchen</button></form>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">Tipp: Mit Zusätzen wie „live“, „remix“, „single“ oder einer Jahreszahl findest du bestimmte Fassungen.</p>
+    <div data-vlist class="ver-list"><p class="muted">Sucht bei Spotify …</p></div>`);
+  el.querySelector('.sheet')?.classList.add('wide');
+  const list = el.querySelector('[data-vlist]');
+  let found = [];
+  const draw = () => {
+    if (!found.length) { list.innerHTML = '<p class="muted">Keine Treffer. Ändere die Suche, z. B. nur den Titel.</p>'; return; }
+    list.innerHTML = found.map((sp, k) => {
+      const img = (sp.album?.images ?? []).slice().sort((a, b) => (a.width || 0) - (b.width || 0)).find((i) => (i.width || 0) >= 64)?.url || '';
+      const now = sp.uri === currentUri;
+      return `<div class="ver-row${now ? ' now' : ''}">
+        ${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : '<span class="ver-noimg"></span>'}
+        <span class="ver-main"><b>${esc(sp.name)}</b><span class="muted">${esc((sp.artists || []).map((a) => a.name).join(', '))}</span>
+          <span class="muted">${esc(sp.album?.name || '')}${spYear(sp) ? ` · ${spYear(sp)}` : ''}${KIND_SP[sp.album?.album_type] ? ` · ${KIND_SP[sp.album.album_type]}` : ''} · ${fmtTime((sp.duration_ms || 0) / 1000)}</span></span>
+        <span class="ver-act"><button class="btn" data-vplay="${k}" title="Anhören" aria-label="Anhören">▶</button>${now ? '<span class="muted">aktuell</span>' : `<button class="btn primary" data-vpick="${k}">Nehmen</button>`}</span></div>`;
+    }).join('');
+    $$('[data-vplay]', list).forEach((b) => b.addEventListener('click', () => player.playList([spotify.toTrack(found[+b.dataset.vplay])], 0)));
+    $$('[data-vpick]', list).forEach((b) => b.addEventListener('click', async () => {
+      $$('button', list).forEach((x) => { x.disabled = true; });
+      try { await onPick(found[+b.dataset.vpick]); closeSheet(); } catch (e) { toast('Tauschen hat nicht geklappt: ' + e.message); draw(); }
+    }));
+  };
+  const run = async (q, first) => {
+    list.innerHTML = '<p class="muted">Sucht bei Spotify …</p>';
+    const qs = [...new Set(first ? [...importer.queries(want), q] : [q])];
+    const seen = new Map();
+    try {
+      for (const one of qs) {
+        for (let off = 0; off < 20; off += 10) {
+          const d = await spotify.call('/search', { query: { q: one, type: 'track', limit: 10, offset: off, market: 'from_token' } });
+          const items = d?.tracks?.items ?? [];
+          for (const sp of items) if (sp?.uri && !sp.is_local && !seen.has(sp.uri)) seen.set(sp.uri, sp);
+          if (items.length < 10) break;
+        }
+      }
+    } catch (e) { list.innerHTML = `<p class="muted">Suche ging nicht: ${esc(e.message)}</p>`; return; }
+    const rate = (sp) => (first ? importer.score(want, sp) : importer.similar(q, `${sp.name} ${(sp.artists || []).map((a) => a.name).join(' ')}`));
+    found = [...seen.values()].map((sp) => ({ sp, s: rate(sp) }))
+      .filter((x) => !first || x.s >= 0.45 || x.sp.uri === currentUri)
+      .sort((a, b) => b.s - a.s || (spYear(a.sp) || 9999) - (spYear(b.sp) || 9999)).map((x) => x.sp);
+    if (el.isConnected) draw();
+  };
+  el.querySelector('[data-vq]').addEventListener('submit', (e) => { e.preventDefault(); run(e.target.q.value.trim() || start, false); });
+  run(start, true);
+}
+
+const swapBtn = (i) => `<span class="tmenu tswap" role="button" tabindex="0" data-tswap="${i}" aria-label="Titel tauschen" title="Titel tauschen: andere Version wählen">⇄</span>`;
+
 async function viewPlaylist(r) {
   if (!spotify.isConnected()) { content.innerHTML = `<h1 class="page">Playlist</h1>${connectPrompt('Playlists')}`; return; }
   let p;
@@ -1895,7 +1953,7 @@ async function viewPlaylist(r) {
       <button class="btn" data-act="queue">Zur Warteschlange</button>
     </div>
     <div class="tracks">${tracks.map((t, i) => `<button class="track" data-i="${i}" data-id="${esc(t.id)}"><span class="n">${i + 1}</span>
-      <span class="tt">${esc(t.title)}<span class="ta">${artistLinks(t.artist)} · ${esc(t.album || '')}</span></span><span class="tbtns">${p.mine ? `<span class="tmenu tminus" role="button" tabindex="0" data-tminus="${i}" aria-label="Aus der Playlist entfernen" title="Aus der Playlist entfernen">−</span>` : ''}${menuBtn(t.id)}</span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
+      <span class="tt">${esc(t.title)}<span class="ta">${artistLinks(t.artist)} · ${esc(t.album || '')}</span></span><span class="tbtns">${p.mine ? swapBtn(i) : ''}${p.mine ? `<span class="tmenu tminus" role="button" tabindex="0" data-tminus="${i}" aria-label="Aus der Playlist entfernen" title="Aus der Playlist entfernen">−</span>` : ''}${menuBtn(t.id)}</span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
   </div>`;
   tracks.forEach(remember);
   const removeAt = (i) => {
@@ -1914,6 +1972,21 @@ async function viewPlaylist(r) {
   };
   $$('[data-tminus]', content).forEach((el) => {
     const go = (e) => { if (e.type === 'keydown' && e.key !== 'Enter') return; e.preventDefault(); e.stopPropagation(); removeAt(+el.dataset.tminus); };
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', go);
+  });
+  $$('[data-tswap]', content).forEach((el) => {
+    const go = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Enter') return;
+      e.preventDefault(); e.stopPropagation();
+      const i = +el.dataset.tswap, t = tracks[i];
+      versionPicker(t, t.uri, async (sp) => {
+        await spotify.replaceInPlaylist(p.id, t.uri, sp.uri, i);
+        playlistCache = null;
+        toast(`Getauscht: jetzt „${sp.name}“ (${sp.album?.name || ''}).`);
+        if (current.key === r.key) viewPlaylist(r);
+      });
+    };
     el.addEventListener('click', go);
     el.addEventListener('keydown', go);
   });
@@ -2217,9 +2290,19 @@ function viewImportList(r, l, i) {
         <input type="checkbox" data-use="${k}"${m?.use ? ' checked' : ''}${!m?.uri || l.created ? ' disabled' : ''}>
         <span class="imp-src"><b>${esc(t.title)}</b><span class="muted">${esc(t.artist)}${t.album ? ` · ${esc(t.album)}` : ''}${t.duration ? ` · ${fmtTime(t.duration)}` : ''}</span></span>
         <span class="imp-dst">${m?.uri ? `${m.image ? `<img src="${esc(m.image)}" alt="" loading="lazy">` : ''}<span><b>${esc(m.name)}</b><span class="muted">${esc(m.artist)} · ${esc(m.album)} · ${fmtTime(m.duration)}</span></span>` : `<span class="muted">${m ? 'Bei Spotify nicht gefunden' : 'Noch nicht gesucht'}</span>`}</span>
-        <span class="imp-tag">${m ? label[m.status] : ''}</span></label>`).join('') || '<div class="empty">Nichts in dieser Auswahl.</div>'}</div>`;
+        <span class="imp-tag">${m ? (m.swapped ? 'getauscht' : label[m.status]) : ''}${m && !l.created ? `<button class="btn imp-swap" data-iswap="${k}" title="Andere Version wählen">⇄ Tauschen</button>` : ''}</span></label>`).join('') || '<div class="empty">Nichts in dieser Auswahl.</div>'}</div>`;
   $$('[data-z]', content).forEach((b) => b.addEventListener('click', () => { location.hash = `#/import/${i}?zeigen=${b.dataset.z}`; }));
   $$('[data-use]', content).forEach((c) => c.addEventListener('change', () => { l.results[+c.dataset.use].use = c.checked; }));
+  $$('[data-iswap]', content).forEach((b) => b.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const k = +b.dataset.iswap, t = l.tracks[k];
+    versionPicker(t, l.results[k]?.uri, async (sp) => {
+      const imgs = (sp.album?.images ?? []).slice().sort((a, b2) => (a.width || 0) - (b2.width || 0));
+      l.results[k] = { status: 'sicher', score: 1, swapped: true, use: true, uri: sp.uri, name: sp.name, artist: (sp.artists || []).map((a) => a.name).join(', '),
+        album: sp.album?.name || '', duration: (sp.duration_ms || 0) / 1000, image: (imgs.find((x) => (x.width || 0) >= 64) || imgs[0])?.url || '' };
+      viewImportList(r, l, i);
+    });
+  }));
   const cb = $('[data-create]', content);
   if (cb) cb.onclick = async () => {
     cb.disabled = true;
