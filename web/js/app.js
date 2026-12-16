@@ -182,15 +182,15 @@ async function route() {
   current = { key: r.key, view: r.view };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -2271,6 +2271,7 @@ async function lockedPlaylist(id) {
 function viewOffline() {
   content.innerHTML = `<h1 class="page">Mehr</h1>
     <div class="stack" style="gap:10px;max-width:560px;margin-bottom:28px">
+      <a class="box more-link" href="#/musikordner"><b>Musikordner</b><span class="muted">Welche Ordner auf dem Server eingelesen werden</span></a>
       <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
       <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, Duplikate, kaputte Dateien</span></a>
     </div>
@@ -2318,6 +2319,80 @@ function viewSound() {
     $$('[data-xf]', content).forEach((x) => x.setAttribute('aria-pressed', x === b));
   }));
   $('#xf-album').onchange = (e) => player.setSound({ xfAlbum: e.target.checked });
+}
+
+// ---------------------------------------------------------------- Musikordner: was eingelesen wird
+
+let folderDraft = null; // gewählte Ordner, solange noch nicht gespeichert
+
+async function viewFolders(r) {
+  const at = r.params.get('pfad') || '';
+  content.innerHTML = '<h1 class="page">Musikordner</h1><p class="muted">Wird geladen …</p>';
+  const [st, ls] = await Promise.all([api.folders(), api.folderList(at).catch(() => null)]);
+  if (current.key !== r.key) return;
+  const saved = st.chosen.map((c) => c.path);
+  if (!folderDraft) folderDraft = [...saved];
+  const dirty = folderDraft.join('|') !== saved.join('|');
+  const host = (rel) => (rel ? `${st.base}/${rel}` : st.base);
+  const inside = (rel) => folderDraft.find((o) => o === '' || rel === o || rel.startsWith(o + '/'));
+  const go = (rel) => `#/musikordner${rel ? `?pfad=${encodeURIComponent(rel)}` : ''}`;
+  const parts = ls ? ['', ...(ls.path ? ls.path.split('/') : [])] : [];
+  const crumbs = parts.map((name, i) => {
+    const label = esc(i ? name : st.base);
+    return i === parts.length - 1 ? `<b>${label}</b>` : `<a href="${go(parts.slice(1, i + 1).join('/'))}">${label}</a>`;
+  }).join(' <span class="muted">/</span> ');
+  const covered = ls ? inside(ls.path) : undefined;
+  const list = folderDraft.length
+    ? folderDraft.map((rel) => `<div class="folder-row"><span class="folder-path">${esc(host(rel))}</span><button class="link" data-del="${esc(rel)}">Entfernen</button></div>`).join('')
+    : `<div class="folder-row"><span class="folder-path">${esc(st.default)}</span><span class="muted">Standard aus der Server-Einstellung</span></div>`;
+  const narrow = st.base === st.default
+    ? `<p class="muted" style="margin:0;line-height:1.55">Du kannst gerade nur innerhalb von <b>${esc(st.base)}</b> wählen. Für die ganze Festplatte auf dem Server in der Datei .env die Zeile <code>MUSIK_BASIS=/mnt/musik</code> ergänzen und BulldogBeats neu starten.</p>` : '';
+  content.innerHTML = `<h1 class="page">Musikordner</h1>
+    <div class="stack" style="gap:22px;max-width:720px">
+      <section class="box stack" style="gap:10px">
+        <b>Diese Ordner liest BulldogBeats ein</b>
+        <div class="stack" style="gap:6px">${list}</div>
+        <span class="muted" style="line-height:1.55">Unterordner (z. B. CD1, CD2) werden immer mit eingelesen. Alben aus Ordnern, die du entfernst, verschwinden aus der Bibliothek. Art, Kategorie und Übernahmen von MusicBrainz bleiben gespeichert und sind wieder da, sobald der Ordner wieder dabei ist. Die MP3-Einstellung bleibt, wie sie ist.</span>
+        <div class="chips" style="margin-top:4px">
+          <button class="btn primary" data-save ${dirty ? '' : 'disabled'}>Speichern und neu einlesen</button>
+          ${dirty ? '<button class="btn" data-reset>Verwerfen</button>' : ''}
+          ${folderDraft.length ? '<button class="btn" data-default>Standard verwenden</button>' : ''}
+        </div>
+      </section>
+      <section class="box stack" style="gap:10px">
+        <b>Ordner hinzufügen</b>
+        ${narrow}
+        ${ls ? `<div class="folder-crumbs">${crumbs}</div>
+          <div class="chips">${covered !== undefined
+            ? `<span class="muted">${covered === ls.path ? 'Dieser Ordner wird eingelesen.' : 'Wird schon über einen übergeordneten Ordner eingelesen.'}</span>`
+            : `<button class="btn" data-add="${esc(ls.path)}">Diesen Ordner einlesen</button>`}
+            ${ls.audio_here ? `<span class="muted">${nf.format(ls.audio_here)} Musikdateien direkt hier</span>` : ''}</div>
+          <div class="folder-list">${ls.parent != null ? `<a class="folder-item" href="${go(ls.parent)}">↑ Eine Ebene höher</a>` : ''}
+            ${ls.folders.map((f) => `<a class="folder-item${inside(f.path) !== undefined ? ' on' : ''}" href="${go(f.path)}">📁 ${esc(f.name)}</a>`).join('') || '<span class="muted" style="padding:9px 12px">Keine Unterordner</span>'}</div>`
+          : `<p class="muted" style="margin:0">${st.base_ok ? 'Diesen Ordner gibt es nicht.' : `Der Grundordner ${esc(st.base)} ist leer oder nicht eingebunden (Festplatte angeschlossen?).`}</p>`}
+      </section>
+    </div>`;
+  content.querySelector('[data-add]')?.addEventListener('click', (e) => {
+    const rel = e.currentTarget.dataset.add;
+    folderDraft = [...folderDraft.filter((o) => !(rel === '' || o.startsWith(rel + '/'))), rel];
+    route();
+  });
+  $$('[data-del]', content).forEach((b) => b.addEventListener('click', () => { folderDraft = folderDraft.filter((o) => o !== b.dataset.del); route(); }));
+  content.querySelector('[data-reset]')?.addEventListener('click', () => { folderDraft = null; route(); });
+  content.querySelector('[data-default]')?.addEventListener('click', () => { folderDraft = []; route(); });
+  content.querySelector('[data-save]')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const gone = saved.filter((o) => !folderDraft.includes(o) && inside(o) === undefined);
+    if (gone.length && !confirm(`Alben aus ${gone.length === 1 ? 'diesem Ordner' : 'diesen Ordnern'} verschwinden aus der Bibliothek:\n\n${gone.map(host).join('\n')}\n\nDie Dateien selbst bleiben unverändert. Weiter?`)) return;
+    btn.disabled = true;
+    try {
+      await api.saveFolders(folderDraft);
+      folderDraft = null;
+      toast('Gespeichert. Die Musik wird jetzt neu eingelesen.');
+      pollStatus();
+      route();
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  });
 }
 
 // ---------------------------------------------------------------- Aufräumliste
