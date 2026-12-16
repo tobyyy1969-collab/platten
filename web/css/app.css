@@ -175,6 +175,12 @@ h2.section::after { content: ''; display: inline-block; width: 34px; height: 3px
 /* ---------------------------------------------------------------- Raster */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 26px 20px; }
 .grid.small { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 16px 14px; }
+/* Übersicht: Cover pro Reihe per Schieberegler (--cols, 10–20) */
+.lib-grid { grid-template-columns: repeat(var(--cols, 11), minmax(0, 1fr)); gap: calc(26px - (var(--cols, 11) - 10) * 1px) calc(20px - (var(--cols, 11) - 10) * 0.8px); }
+.cols-slider { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.cols-slider .label { font-size: 13px; color: var(--muted); }
+.cols-slider input { width: 140px; }
+.cols-slider output { font-size: 13px; font-weight: 600; min-width: 2ch; font-variant-numeric: tabular-nums; }
 .tile { display: flex; flex-direction: column; gap: 7px; min-width: 0; color: var(--text); content-visibility: auto; contain-intrinsic-size: 128px 200px; }
 .tile:hover { color: var(--text); }
 .tile:hover .cover { transform: translateY(-2px); box-shadow: 0 2px 4px rgba(0, 0, 0, 0.12), 0 10px 22px rgba(0, 0, 0, 0.12); }
