@@ -15,7 +15,19 @@ const mobile = () => matchMedia('(max-width: 820px)').matches;
 const nf = new Intl.NumberFormat('de-DE');
 
 const lib = { local: [], albums: [], byId: new Map(), byKey: new Map(), version: null };
-const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}) };
+const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11) };
+const COLS_MIN = 10, COLS_MAX = 20;
+/** Cover pro Reihe in der Übersicht (Mac): setzt die CSS-Variable und die Füllung des Schiebereglers. */
+function applyCols(n, input) {
+  n = Math.min(COLS_MAX, Math.max(COLS_MIN, Math.round(Number(n) || 11)));
+  content.style.setProperty('--cols', n);
+  if (input) {
+    input.style.setProperty('--p', `${((n - COLS_MIN) / (COLS_MAX - COLS_MIN)) * 100}%`);
+    const out = input.parentElement.querySelector('output');
+    if (out) out.textContent = n;
+  }
+  return n;
+}
 const memory = new Map(); // Scrollposition und geladene Menge je Ansicht
 let current = { key: '', view: '' };
 
@@ -222,7 +234,8 @@ function libraryHeader(view, arg) {
       <div class="seg" role="group" aria-label="Ansicht">${tabs.map(([k, l]) => `<button data-go="#/${k}" aria-pressed="${view === k || (k === 'alben' && albumView)}">${l}</button>`).join('')}</div>
     </div>
     ${kindChips}${catChips}
-    <div class="row" style="gap:18px">${sortChips}${filters}${albumView ? `<button class="chip pick-toggle" data-pick aria-pressed="${!!pick}">${pick ? 'Mehrfachauswahl beenden' : 'Mehrere Alben bearbeiten'}</button>` : ''}</div>
+    <div class="row" style="gap:18px">${sortChips}${filters}${albumView ? `<button class="chip pick-toggle" data-pick aria-pressed="${!!pick}">${pick ? 'Mehrfachauswahl beenden' : 'Mehrere Alben bearbeiten'}</button>` : ''}${mobile() ? '' : `<label class="cols-slider" title="Wie viele Cover nebeneinander stehen">
+      <span class="label">Pro Reihe:</span><input type="range" min="${COLS_MIN}" max="${COLS_MAX}" step="1" value="${prefs.cols}" data-cols aria-label="Cover pro Reihe"><output>${prefs.cols}</output></label>`}</div>
   </div>`;
 }
 
@@ -231,6 +244,12 @@ function bindHeader() {
   $$('[data-sort]', content).forEach((b) => b.addEventListener('click', () => { prefs.sort = b.dataset.sort; store.set('sort', prefs.sort); memory.delete(current.key); route(); }));
   $$('[data-filter]', content).forEach((b) => b.addEventListener('click', () => { prefs.filter = b.dataset.filter; store.set('filter', prefs.filter); memory.clear(); route(); }));
   content.querySelector('[data-pick]')?.addEventListener('click', () => { pick = pick ? null : new Set(); pickQuery = ''; memory.delete(current.key); route(); });
+  const cols = content.querySelector('[data-cols]');
+  if (cols) {
+    applyCols(prefs.cols, cols);
+    cols.addEventListener('input', () => { prefs.cols = applyCols(cols.value, cols); });
+    cols.addEventListener('change', () => store.set('cols', prefs.cols));
+  }
 }
 
 /** Titel, die gerade in einer Liste stehen (für das Titel-Menü „+“). */
@@ -689,7 +708,7 @@ async function viewLibrary(r, mem) {
     ? `<div class="empty"><strong>Hier ist noch nichts.</strong><br>${KIND_VIEWS[view] && lib.albums.some((a) => a.kind === KIND_VIEWS[view])
       ? 'Alle Alben dieser Art stehen in einer Unterkategorie, siehe oben.'
       : 'Auf jeder Albumseite kannst du oben einstellen, ob es ein Solo-Album, ein Sampler oder ein Soundtrack ist.'}</div>` : '';
-  content.innerHTML = libraryHeader(view, r.arg) + (noneOfKind || (lib.albums.length ? '<div class="grid" id="grid"></div>' : emptyLibrary()));
+  content.innerHTML = libraryHeader(view, r.arg) + (noneOfKind || (lib.albums.length ? '<div class="grid lib-grid" id="grid"></div>' : emptyLibrary()));
   bindHeader();
   if (!lib.albums.length || noneOfKind) return;
   const grid = $('#grid');
@@ -730,7 +749,7 @@ async function viewLibrary(r, mem) {
     }
     content.insertAdjacentHTML('beforeend', [...groups].map(([k, as]) => `<section class="stack" style="gap:14px;margin-bottom:30px">
       <h2 class="section">${esc(k)} <span class="muted" style="font-size:14px;font-weight:500">${as.length} ${as.length === 1 ? 'Album' : 'Alben'}</span></h2>
-      <div class="grid small">${as.map((a) => albumTile(a, `${a.year || ''} · ${a.artist}`)).join('')}</div></section>`).join(''));
+      <div class="grid lib-grid">${as.map((a) => albumTile(a, `${a.year || ''} · ${a.artist}`)).join('')}</div></section>`).join(''));
   }
 }
 
