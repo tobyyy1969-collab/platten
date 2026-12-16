@@ -831,6 +831,7 @@ async function viewAlbum(r) {
         <div class="tracks">${rows}</div>
       </div>
       <aside class="stack" style="gap:16px">
+        ${STAGE}
         <div class="box"><h3>Dieses Album gibt es</h3>
           ${['FLAC', 'MP3'].filter((f) => a.sources[f] || lib.local.some((x) => x.formats.includes(f))).map((f) => a.sources[f] ? `<span>als ${f} auf dem Server (${esc(sourceLabel(f, a.sources[f]))})</span>` : `<span class="muted">nicht als ${f}</span>`).join('')}
           ${spotifyLine()}
@@ -840,6 +841,8 @@ async function viewAlbum(r) {
       </aside>
     </div>`;
     albumMb(a);
+    const ids = new Set(Object.values(a.sources).flat().map((t) => String(t.id)));
+    mountStage(coverSrc(a, 600), (t) => t.album_id === a.id || ids.has(String(t.id)));
     $$('[data-src]', content).forEach((b) => b.addEventListener('click', () => {
       src = b.dataset.src; prefs.source[a.id] = src; store.set('source', prefs.source); render();
     }));
@@ -1756,6 +1759,7 @@ const AUTO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11l
 const stageInfo = new Map();
 const stagePics = new Map();
 let stageFallback = '';
+let stageOnly = null; // Albumseite: Bühne nur zeigen, wenn ein Titel dieses Albums läuft
 let stageKey = '';
 let stageLines = null;
 let stageLast = -2;
@@ -1768,8 +1772,9 @@ const stageBuf = new Uint8Array(128);
 
 const mainArtist = (a) => String(a || '').split(/\s*(?:,|;|\bfeat\.?|\bft\.|\bfeaturing\b)\s*/i)[0].trim();
 
-function mountStage(fallback) {
+function mountStage(fallback, only) {
   stageFallback = fallback || '';
+  stageOnly = only || null;
   stageKey = '';
   const el = content.querySelector('#stage');
   if (!el) return;
@@ -1802,6 +1807,13 @@ function renderStage() {
   const el = content.querySelector('#stage');
   if (!el) { stopStageLoop(); return; }
   const t = player.current;
+  const off = !!stageOnly && !(t && stageOnly(t));
+  el.hidden = off;
+  el.closest('.album-layout')?.classList.toggle('has-stage', !off);
+  if (off) {
+    if (stageKey !== 'off') { stageKey = 'off'; stageLines = null; stopStageLoop(); el.innerHTML = ''; }
+    return;
+  }
   const key = t ? String(t.id) : 'idle';
   if (key === stageKey) { stageState(); return; }
   stageKey = key;
