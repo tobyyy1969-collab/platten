@@ -19,7 +19,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, config, db, loudness, lyrics, musicbrainz, scanner, tagwrite
+from . import access, config, db, folders, loudness, lyrics, musicbrainz, scanner, tagwrite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -62,6 +62,7 @@ def _scan_loop() -> None:
 @app.on_event("startup")
 def startup() -> None:
     db.init()
+    folders.apply()
     (config.DATA_DIR / "covers").mkdir(parents=True, exist_ok=True)
     if os.environ.get("BB_NO_AUTOSCAN") != "1":
         threading.Thread(target=_scan_loop, daemon=True, name="scan").start()
@@ -120,6 +121,35 @@ def start_scan(full: bool = False):
         return {"started": False, "reason": "läuft bereits"}
     threading.Thread(target=scanner.scan, kwargs={"full": full}, daemon=True).start()
     return {"started": True}
+
+
+@app.get("/api/folders")
+def folders_get():
+    return folders.state()
+
+
+@app.get("/api/folders/list")
+def folders_list(path: str = ""):
+    try:
+        return folders.listing(path)
+    except (ValueError, FileNotFoundError):
+        raise HTTPException(404, "Ordner nicht gefunden")
+    except PermissionError:
+        raise HTTPException(403, "Auf diesen Ordner darf die App nicht zugreifen")
+
+
+@app.put("/api/folders")
+async def folders_put(request: Request):
+    """Body: {"folders": ["ROON/Bulldogbeats", …]} – leer = wieder FLAC_DIR aus der .env."""
+    body = await request.json()
+    if scanner.state["running"]:
+        raise HTTPException(409, "Gerade wird die Musik eingelesen. Bitte gleich noch einmal versuchen.")
+    try:
+        sel = folders.save([str(f) for f in body.get("folders") or []])
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    threading.Thread(target=scanner.scan, daemon=True).start()
+    return folders.state() | {"saved": sel}
 
 
 @app.get("/api/albums")

@@ -308,7 +308,12 @@ def _scan(full: bool) -> None:
         w.executemany("INSERT OR REPLACE INTO bad_files VALUES(?,?,?)", bad)
         w.execute("INSERT OR REPLACE INTO meta VALUES('tags_version', ?)", (TAGS_VERSION,))
 
-    gone = [p for p in known if p not in seen and any(p.startswith(r) for r in live_roots)]
+    # Weg sind: Dateien in eingelesenen Ordnern, die es nicht mehr gibt, und Dateien aus
+    # Ordnern, die in der App abgewählt wurden. Fehlt ein gewählter Ordner (Platte nicht
+    # eingebunden), bleiben seine Einträge stehen.
+    all_roots = [str(r).rstrip("/") + "/" for r in config.MUSIC_DIRS]
+    gone = [p for p in known if p not in seen and (any(p.startswith(r) for r in live_roots)
+                                                   or not any(p.startswith(r) for r in all_roots))]
     if gone:
         with db.writing() as w:
             w.executemany("DELETE FROM tracks WHERE path=?", [(p,) for p in gone])

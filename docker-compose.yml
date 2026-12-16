@@ -14,10 +14,16 @@ services:
       TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
       # Passwort für den Zugang von unterwegs (Tailscale Funnel). Zu Hause nie nötig.
       ZUGANG_PASSWORT: ${ZUGANG_PASSWORT:-}
+      # Nur zur Anzeige in der App (Seite "Musikordner"): wie die Ordner auf dem Server heißen.
+      MUSIC_BASE_HOST: ${MUSIK_BASIS:-${FLAC_DIR}}
+      FLAC_DIR_HOST: ${FLAC_DIR}
     volumes:
       # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
       - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}
       - ${MP3_DIR:-./ohne-mp3}:/music/mp3:${MUSIC_MODE:-ro}
+      # Grundordner, in dem man in der App (Mehr → Musikordner) die einzulesenden Ordner wählt.
+      # Ohne MUSIK_BASIS in der .env ist das der FLAC-Ordner selbst.
+      - ${MUSIK_BASIS:-${FLAC_DIR}}:/music/basis:${MUSIC_MODE:-ro}
       - ./data:/data
 
   # Optional: https://<server>.<tailnet>.ts.net auch direkt im Heimnetz (siehe README).
