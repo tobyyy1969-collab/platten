@@ -602,6 +602,24 @@ h2.sec { font-size: 18px; margin: 0 0 10px; }
 @media (prefers-reduced-motion: reduce) {
   .stage-bg img, .stage-disc span, .eq i, .stage-lyric.in, .stage-facts, .stage-float .cover, .stage-float .cover::before, .stage-show img.fg { animation: none; }
 }
+/* Albumseite: Bühne oben rechts über „Dieses Album gibt es“, nur solange ein Titel des Albums läuft */
+.stage[hidden] { display: none !important; }
+.album-layout.has-stage { grid-template-columns: minmax(0, 1fr) 360px; }
+.album-layout aside .stage { min-height: 300px; }
+.album-layout aside .stage-inner { flex-direction: column; align-items: stretch; gap: 16px; padding: 18px 20px 26px; }
+.album-layout aside .stage-float, .album-layout aside .stage-art { width: 112px; }
+.album-layout aside .stage-art { margin-right: 0; }
+.album-layout aside .stage[data-state="playing"] .stage-disc, .album-layout aside .stage[data-state="paused"] .stage-disc { transform: translateX(42%); }
+.album-layout aside .stage-top { padding-right: 0; }
+.album-layout aside .stage-title { font-size: 24px; }
+.album-layout aside .stage-sub { white-space: normal; }
+.album-layout aside .stage-live { min-height: 60px; }
+.album-layout aside .stage-lyric .cur { font-size: 18px; }
+.album-layout aside .stage[data-mode="eq"] .stage-inner { padding-bottom: 60px; }
+.album-layout aside .stage::after { background: linear-gradient(180deg, rgba(20, 14, 11, 0.35) 0%, rgba(20, 14, 11, 0.78) 100%); }
+:root[data-theme="dark"] .album-layout aside .stage::after { background: linear-gradient(180deg, rgba(14, 18, 28, 0.4) 0%, rgba(14, 18, 28, 0.82) 100%); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .album-layout aside .stage::after { background: linear-gradient(180deg, rgba(14, 18, 28, 0.4) 0%, rgba(14, 18, 28, 0.82) 100%); } }
+@media (max-width: 1240px) { .album-layout aside .stage { display: none; } .album-layout.has-stage { grid-template-columns: minmax(0, 1fr) 300px; } }
 /* Nur wenn neben Cover und Titel genug Platz ist (Mac-Fenster breit genug) */
 @media (max-width: 1240px) { .album-head .stage { display: none; } }
 @media (max-width: 1520px) { .stage-float, .stage-art { width: 150px; } .stage-art { margin-right: 36px; } }
