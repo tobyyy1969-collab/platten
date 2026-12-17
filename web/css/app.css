@@ -722,3 +722,17 @@ button.more-link { width: 100%; }
 .nav-fold:hover, .nav-fold:focus-visible { background: var(--hover); color: var(--text); }
 .nav-fold svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
 .nav-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+/* Tag-Status: Häkchen (fertig getaggt) bzw. Ausrufezeichen (Angaben fehlen) am Cover */
+.lib-grid .tile { position: relative; }
+.tagmark { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; font-size: 13px; font-weight: 800; line-height: 1; color: #fff; flex: none; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+.tile .tagmark { position: absolute; top: 6px; right: 6px; z-index: 2; border: 2px solid #fff; pointer-events: auto; }
+.tagmark.done { background: #2E7D32 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 13px no-repeat; }
+.tagmark.gaps { background: #E07B00; }
+.tagmark.open { background: transparent; border: 2px solid var(--muted); box-shadow: none; }
+.chip-n { opacity: 0.65; font-weight: 500; margin-left: 2px; }
+.tag-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13.5px; margin-top: -12px; }
+.tag-status .tag-gaps { color: #B85F00; }
+@media (prefers-color-scheme: dark) { .tag-status .tag-gaps { color: #F0A040; } }
+:root[data-theme="dark"] .tag-status .tag-gaps { color: #F0A040; }
+:root[data-theme="light"] .tag-status .tag-gaps { color: #B85F00; }

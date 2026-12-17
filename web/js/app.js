@@ -15,7 +15,7 @@ const mobile = () => matchMedia('(max-width: 820px)').matches;
 const nf = new Intl.NumberFormat('de-DE');
 
 const lib = { local: [], albums: [], byId: new Map(), byKey: new Map(), version: null };
-const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11) };
+const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11), tags: store.get('tagFilter', 'alle'), marks: store.get('tagMarks', true) };
 const COLS_MIN = 10, COLS_MAX = 20;
 /** Cover pro Reihe in der Übersicht (Mac): setzt die CSS-Variable und die Füllung des Schiebereglers. */
 function applyCols(n, input) {
@@ -179,6 +179,25 @@ const SORTS = {
   added: { label: 'Neu hinzugefügt', fn: (a, b) => (b.added || 0) - (a.added || 0) },
 };
 
+/** Tag-Status eines Albums: fertig (im Tag-Editor gespeichert oder von Hand markiert), Lücken (Angaben fehlen) oder offen. */
+const GAP_LABEL = { cover: 'Cover', year: 'Jahr', genre: 'Genre', track: 'Titelnummern', artist: 'Interpret' };
+const gapText = (a) => (a.gaps || []).map((g) => GAP_LABEL[g] || g).join(', ');
+const tagState = (a) => (!isLocal(a) ? null : a.tagged ? 'done' : a.gaps?.length ? 'gaps' : 'open');
+const fmtDay = (t) => new Date(t * 1000).toLocaleDateString('de-DE');
+const TAG_FILTERS = {
+  alle: { label: 'Alle', fn: () => true },
+  offen: { label: 'Noch nicht fertig', fn: (a) => ['open', 'gaps'].includes(tagState(a)) },
+  luecken: { label: 'Mit Lücken', fn: (a) => tagState(a) === 'gaps' },
+  fertig: { label: 'Fertig getaggt', fn: (a) => tagState(a) === 'done' },
+};
+function tagMark(a) {
+  if (!prefs.marks) return '';
+  const st = tagState(a);
+  if (st === 'done') return `<span class="tagmark done" title="Fertig getaggt (${fmtDay(a.tagged)})${a.gaps?.length ? ` – fehlt noch: ${esc(gapText(a))}` : ''}" aria-label="Fertig getaggt"></span>`;
+  if (st === 'gaps') return `<span class="tagmark gaps" title="Fehlt in den Dateien: ${esc(gapText(a))}" aria-label="Tags unvollständig">!</span>`;
+  return '';
+}
+
 /** Gespeicherte Spotify-Alben im Hintergrund neu holen (höchstens alle 30 Minuten, außer `force`). */
 let syncing = null, syncNote = '';
 function syncSpotify(force = false) {
@@ -245,6 +264,7 @@ async function route() {
 
 // ---------------------------------------------------------------- Übersicht (Alben, Interpreten, Jahre)
 
+let tagCounts = {};
 function libraryHeader(view, arg) {
   const tabs = [['alben', 'Alben'], ['interpreten', 'Interpreten'], ['jahre', 'Jahre']];
   const albumView = ALBUM_VIEWS.includes(view);
@@ -260,12 +280,14 @@ function libraryHeader(view, arg) {
   const fs = formatsInLibrary();
   const active = fs.includes(prefs.filter) ? prefs.filter : 'Alle';
   const filters = fs.length > 1 ? `<div class="chips"><span class="label">Quelle:</span>${['Alle', ...fs].map((f) => `<button class="chip" data-filter="${f}" aria-pressed="${active === f}">${f}</button>`).join('')}</div>` : '';
+  const hasLocal = albumView && lib.local.length;
+  const tagChips = hasLocal ? `<div class="chips"><span class="label">Tags:</span>${Object.entries(TAG_FILTERS).map(([k, f]) => `<button class="chip" data-tagf="${k}" aria-pressed="${prefs.tags === k}">${f.label}${k === 'alle' ? '' : ` <span class="chip-n">${nf.format(tagCounts[k] || 0)}</span>`}</button>`).join('')}<button class="chip" data-marks aria-pressed="${prefs.marks}" title="Häkchen und Ausrufezeichen an den Covern zeigen">Markierungen</button></div>` : '';
   return `<div class="stack" style="gap:16px;margin-bottom:24px">
     <div class="row" style="gap:24px;align-items:flex-end">
       <h1 class="page">${mobile() ? 'Bibliothek' : cat ? esc(cat.name) : KIND_TITLE[view] || tabs.find((t) => t[0] === view)?.[1] || 'Alben'}</h1>
       <div class="seg" role="group" aria-label="Ansicht">${tabs.map(([k, l]) => `<button data-go="#/${k}" aria-pressed="${view === k || (k === 'alben' && albumView)}">${l}</button>`).join('')}</div>
     </div>
-    ${kindChips}${catChips}${catTools}
+    ${kindChips}${catChips}${catTools}${tagChips}
     <div class="row" style="gap:18px">${sortChips}${filters}${albumView ? `<button class="chip pick-toggle" data-pick aria-pressed="${!!pick}">${pick ? 'Mehrfachauswahl beenden' : 'Mehrere Alben bearbeiten'}</button>` : ''}${mobile() ? '' : `<label class="cols-slider" title="Wie viele Cover nebeneinander stehen">
       <span class="label">Pro Reihe:</span><input type="range" min="${COLS_MIN}" max="${COLS_MAX}" step="1" value="${prefs.cols}" data-cols aria-label="Cover pro Reihe"><output>${prefs.cols}</output></label>`}</div>
   </div>`;
@@ -275,6 +297,8 @@ function bindHeader() {
   $$('[data-go]', content).forEach((b) => b.addEventListener('click', () => { location.hash = b.dataset.go; }));
   $$('[data-sort]', content).forEach((b) => b.addEventListener('click', () => { prefs.sort = b.dataset.sort; store.set('sort', prefs.sort); memory.delete(current.key); route(); }));
   $$('[data-filter]', content).forEach((b) => b.addEventListener('click', () => { prefs.filter = b.dataset.filter; store.set('filter', prefs.filter); memory.clear(); route(); }));
+  $$('[data-tagf]', content).forEach((b) => b.addEventListener('click', () => { prefs.tags = b.dataset.tagf; store.set('tagFilter', prefs.tags); memory.delete(current.key); route(); }));
+  content.querySelector('[data-marks]')?.addEventListener('click', () => { prefs.marks = !prefs.marks; store.set('tagMarks', prefs.marks); memory.delete(current.key); route(); });
   content.querySelector('[data-pick]')?.addEventListener('click', () => { pick = pick ? null : new Set(); pickQuery = ''; memory.delete(current.key); route(); });
   content.querySelector('[data-manage-cats]')?.addEventListener('click', () => manageCatsDialog());
   const cur = current.view === 'kat' ? catById(current.arg) : null;
@@ -477,6 +501,7 @@ function pickGrid(grid, sorted) {
       <span class="pick-n"></span>
       <button class="btn" data-pick-kind>Art oder Kategorie …</button>
       <button class="btn" data-pick-tags>Album-Interpret und Tags …</button>
+      <button class="btn" data-pick-tagged>Tag-Status …</button>
       <button class="btn primary" data-pick-done>Fertig</button>
     </div>
     <span class="muted pick-hint">Cover anklicken zum Auswählen${mobile() ? '' : ', mit gedrückter Umschalttaste einen ganzen Bereich'}.</span>
@@ -490,6 +515,7 @@ function pickGrid(grid, sorted) {
     bar.querySelector('.pick-n').textContent = `${nf.format(pick.size)} ${pick.size === 1 ? 'Album' : 'Alben'} ausgewählt`;
     bar.querySelector('[data-pick-kind]').disabled = !pick.size;
     bar.querySelector('[data-pick-tags]').disabled = ![...pick].some((id) => isLocal(lib.byId.get(id)));
+    bar.querySelector('[data-pick-tagged]').disabled = ![...pick].some((id) => isLocal(lib.byId.get(id)));
     bar.querySelector('[data-pick-none]').hidden = !pick.size;
   };
   const draw = () => {
@@ -515,6 +541,7 @@ function pickGrid(grid, sorted) {
   bar.querySelector('[data-pick-done]').onclick = () => { pick = null; pickQuery = ''; route(); };
   bar.querySelector('[data-pick-kind]').onclick = () => bulkKindDialog([...pick]);
   bar.querySelector('[data-pick-tags]').onclick = () => bulkTagsDialog([...pick]);
+  bar.querySelector('[data-pick-tagged]').onclick = () => bulkTaggedDialog([...pick]);
   grid.addEventListener('click', (e) => {
     const t = e.target.closest('.tile[data-aid]');
     if (!t || !pick) return;
@@ -626,6 +653,29 @@ function newCatBulk(ids, run) {
   });
 }
 
+/** Mehrere Alben auf einmal als fertig getaggt markieren oder wieder auf „noch offen“ setzen (nur App-Datenbank). */
+function bulkTaggedDialog(ids) {
+  const local = ids.filter((id) => isLocal(lib.byId.get(id)));
+  const n = local.length;
+  sheet(`Tag-Status für ${nf.format(n)} ${n === 1 ? 'Album' : 'Alben'}`, `<div class="stack" style="gap:12px">
+      <button class="btn primary" data-done="1">Als fertig getaggt markieren</button>
+      <button class="btn" data-done="0">Markierung entfernen (noch nicht fertig)</button>
+      <p class="muted" style="margin:0;font-size:12.5px">Ändert nur die Markierung in BulldogBeats, nicht die Musikdateien.</p>
+      <div class="bulk-progress muted" hidden></div>
+    </div>`, (el) => {
+    $$('[data-done]', el).forEach((b) => b.addEventListener('click', async () => {
+      $$('[data-done]', el).forEach((x) => { x.disabled = true; });
+      const prog = el.querySelector('.bulk-progress');
+      prog.hidden = false;
+      const errors = await eachLimited(local, 4, (id) => api.setTagged(id, b.dataset.done === '1'), (d) => { prog.textContent = `${nf.format(d)} von ${nf.format(n)} …`; });
+      closeSheet();
+      await afterBulk();
+      route();
+      toast(errors.length ? `${errors.length} Fehler, z. B. ${errors[0]}` : b.dataset.done === '1' ? `${nf.format(n)} ${n === 1 ? 'Album ist' : 'Alben sind'} als fertig markiert.` : `Markierung bei ${nf.format(n)} ${n === 1 ? 'Album' : 'Alben'} entfernt.`);
+    }));
+  });
+}
+
 const BULK_FIELDS = [['albumartist', 'Album-Interpret'], ['genre', 'Genre'], ['year', 'Jahr']];
 
 /** Album-Interpret, Genre, Jahr und Sampler-Kennzeichen für viele Alben in die Dateien schreiben. */
@@ -677,7 +727,7 @@ function bulkTagsDialog(ids) {
           if (!Object.keys(changes).length) { unchanged++; continue; }
           let res;
           for (let tries = 0; ; tries++) {
-            try { res = await api.writeTags(changes); break; } catch (err) {
+            try { res = await api.writeTags(changes, false); break; } catch (err) {
               if (tries < 20 && /eingelesen/.test(err.message)) { prog.textContent = 'Die Musik wird gerade eingelesen, ich warte kurz …'; await new Promise((r) => setTimeout(r, 3000)); continue; }
               throw err;
             }
@@ -764,7 +814,7 @@ const artistLinks = (names) => String(names || '').split(', ').filter(Boolean)
 
 const tdTile = (a, sub) => `<a class="tile" href="#/tidal/${encodeURIComponent(a.tidalId)}">${coverHtml(a, 300)}
   <span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(['Tidal'])}</a>`;
-const albumTile = (a, sub) => `<a class="tile${pick?.has(a.id) ? ' picked' : ''}" data-aid="${esc(a.id)}" href="#/album/${encodeURIComponent(a.id)}">${coverHtml(a, 300)}
+const albumTile = (a, sub) => `<a class="tile${pick?.has(a.id) ? ' picked' : ''}" data-aid="${esc(a.id)}" href="#/album/${encodeURIComponent(a.id)}">${coverHtml(a, 300)}${tagMark(a)}
   <span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(a.formats)}</a>`;
 
 function emptyLibrary() {
@@ -795,8 +845,16 @@ function infiniteGrid(container, items, renderItem, initialCount) {
 async function viewLibrary(r, mem) {
   if (!lib.version) await loadLibrary();
   const view = r.view;
-  const list = filtered(KIND_VIEWS[view], view === 'kat' ? r.arg : null);
-  const noneOfKind = lib.albums.length && (KIND_VIEWS[view] || view === 'kat') && !list.length
+  let list = filtered(KIND_VIEWS[view], view === 'kat' ? r.arg : null);
+  if (ALBUM_VIEWS.includes(view)) {
+    tagCounts = Object.fromEntries(Object.entries(TAG_FILTERS).map(([k, f]) => [k, list.filter(f.fn).length]));
+    if (prefs.tags !== 'alle' && TAG_FILTERS[prefs.tags]) list = list.filter(TAG_FILTERS[prefs.tags].fn);
+  }
+  const tagEmpty = ALBUM_VIEWS.includes(view) && prefs.tags !== 'alle' && !list.length;
+  const noneOfKind = tagEmpty ? `<div class="empty"><strong>Keine Alben mit „${TAG_FILTERS[prefs.tags].label}“.</strong><br>${prefs.tags === 'fertig'
+      ? 'Ein Album gilt als fertig, sobald du im Tag-Editor speicherst oder es auf der Albumseite als fertig markierst.'
+      : 'Hier ist alles erledigt.'}</div>`
+    : lib.albums.length && (KIND_VIEWS[view] || view === 'kat') && !list.length
     ? `<div class="empty"><strong>Hier ist noch nichts.</strong><br>${KIND_VIEWS[view] && lib.albums.some((a) => a.kind === KIND_VIEWS[view])
       ? 'Alle Alben dieser Art stehen in einer Unterkategorie, siehe oben.'
       : 'Auf jeder Albumseite kannst du oben einstellen, ob es ein Solo-Album, ein Sampler oder ein Soundtrack ist.'}</div>` : '';
@@ -871,6 +929,16 @@ function playerTracks(album, tracks) {
 
 const FORMAT_ORDER = ['FLAC', 'MP3', 'Spotify'];
 
+/** Zeile unter den Knöpfen der Albumseite: getaggt oder nicht, was fehlt, Knopf zum Umschalten. */
+function tagStatusLine(m) {
+  if (!isLocal(m)) return '';
+  const gaps = m.gaps?.length ? `<span class="tag-gaps">Fehlt in den Dateien: ${esc(gapText(m))}</span>` : '';
+  return `<div class="tag-status ${m.tagged ? 'is-done' : m.gaps?.length ? 'is-gaps' : 'is-open'}">
+    <span class="tagmark ${m.tagged ? 'done' : m.gaps?.length ? 'gaps' : 'open'}" aria-hidden="true">${!m.tagged && m.gaps?.length ? '!' : ''}</span>
+    <span>${m.tagged ? `Fertig getaggt seit ${fmtDay(m.tagged)}` : 'Noch nicht als fertig getaggt markiert'}</span>${gaps}
+    <button class="link" data-act="tagged">${m.tagged ? 'Markierung entfernen' : 'Als fertig markieren'}</button></div>`;
+}
+
 async function viewAlbum(r) {
   if (!lib.version) await loadLibrary();
   const id = r.arg;
@@ -939,6 +1007,7 @@ async function viewAlbum(r) {
           ${canPlaylist ? '<button class="btn" data-act="playlist">Zur Playlist</button>' : ''}
           ${a.sources.FLAC || a.sources.MP3 ? `<a class="btn" href="#/tags/${encodeURIComponent(a.id)}">Tags bearbeiten</a>` : ''}
         </div>
+        ${tagStatusLine(lib.byId.get(a.id))}
         <div class="tracks">${rows}</div>
       </div>
       <aside class="stack" style="gap:16px">
@@ -963,6 +1032,15 @@ async function viewAlbum(r) {
     const act = (k, fn) => { const b = content.querySelector(`[data-act=${k}]`); if (b) b.onclick = fn; };
     act('play', () => { if (player.shuffle) player.toggleShuffle(); player.playList(pt, 0); });
     act('kind', () => kindDialog(a, render));
+    act('tagged', async () => {
+      const m = lib.byId.get(a.id);
+      try {
+        await api.setTagged(a.id, !m.tagged);
+        lib.version = null; await loadLibrary();
+        toast(m.tagged ? 'Markierung entfernt.' : 'Als fertig getaggt markiert.');
+        render();
+      } catch (e) { toast('Das ging nicht: ' + e.message); }
+    });
     act('shuffle', () => { if (!player.shuffle) player.toggleShuffle(); player.playList(pt, Math.floor(Math.random() * pt.length)); });
     act('next', () => { player.enqueue(pt, true); toast(`„${a.title}“ kommt als Nächstes.`); });
     act('queue', () => { player.enqueue(pt, false); toast(`„${a.title}“ steht in der Warteschlange.`); });

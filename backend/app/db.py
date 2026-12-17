@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS loudness(path TEXT PRIMARY KEY, mtime REAL, lufs REAL
 -- Dateien, die sich beim Einlesen nicht lesen ließen (für die Aufräumliste)
 CREATE TABLE IF NOT EXISTS bad_files(path TEXT PRIMARY KEY, error TEXT, at REAL);
 
+-- Alben, die Jürgen als fertig getaggt ansieht: automatisch nach dem Speichern im Tag-Editor
+-- (how='editor') oder von Hand markiert (how='hand'). Nur App-Datenbank.
+CREATE TABLE IF NOT EXISTS album_tagged(album_id TEXT PRIMARY KEY, at REAL NOT NULL, how TEXT NOT NULL);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,
