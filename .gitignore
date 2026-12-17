@@ -1,3 +1,6 @@
 .env
 data/
-.DS_Store
+__pycache__/
+*.pyc
+.venv/
+ohne-spotify-quelle/
