@@ -112,7 +112,8 @@ export const api = {
     ? { method: 'POST', headers: { 'Content-Type': job.blob.type || 'image/jpeg' }, body: job.blob }
     : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
-  writeTags: (tracks) => fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tracks }) })
+  setTagged: (id, done) => fetch(`/api/album/${encodeURIComponent(id)}/tagged?done=${!!done}`, { method: 'PUT' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
+  writeTags: (tracks, mark = true) => fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tracks, mark }) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   lyrics: (p) => get(`/api/lyrics?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== '' && v != null))}`),
   lyricsDe: (artist, title) => get(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),

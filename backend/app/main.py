@@ -92,9 +92,12 @@ def _bump_version() -> None:
         w.execute("INSERT OR REPLACE INTO meta VALUES('library_version', ?)", (str(time.time()),))
 
 
-def _album_out(r, ov: dict | None = None) -> dict:
+def _album_out(r, ov: dict | None = None, tag: dict | None = None) -> dict:
     ov = ov or {}
-    return {"id": r["id"], "title": r["title"], "artist": r["artist"], "year": ov.get("year") or r["year"],
+    tag = tag or {}
+    return {**({"tagged": tag["tagged"]} if tag.get("tagged") else {}),
+            **({"gaps": tag["gaps"]} if tag.get("gaps") else {}),
+            "id": r["id"], "title": r["title"], "artist": r["artist"], "year": ov.get("year") or r["year"],
             "formats": (r["formats"] or "").split(",") if r["formats"] else [],
             "quality": r["quality"], "tracks": r["track_count"], "added": r["added"],
             "compilation": bool(r["compilation"]), "kind": r["kind"] or "solo",
@@ -159,11 +162,64 @@ def albums(request: Request):
         return Response(status_code=304)
     rows = db.connect().execute("SELECT * FROM albums").fetchall()
     ov = _mb_over()
-    return JSONResponse({"version": v, "albums": [_album_out(r, ov.get(r["id"])) for r in rows]},
+    ts = _tag_state()
+    return JSONResponse({"version": v, "albums": [_album_out(r, ov.get(r["id"]), ts.get(r["id"])) for r in rows]},
                         headers={"ETag": f'"{v}"', "Cache-Control": "no-cache"})
 
 
 KINDS = ("solo", "sampler", "soundtrack")
+
+# ---------------------------------------------------------------- Tag-Status
+
+GAP_LABELS = {"cover": "Cover", "year": "Jahr", "genre": "Genre", "track": "Titelnummern", "artist": "Interpret"}
+
+
+def _tag_state() -> dict[str, dict]:
+    """Je Album: wann es als fertig getaggt markiert wurde und welche Angaben in den Dateien fehlen."""
+    con = db.connect()
+    ov = _mb_over()
+    out: dict[str, dict] = {}
+    for r in con.execute(
+            """SELECT a.id, a.year, a.cover_path, a.cover_track, a.kind,
+                      SUM(t.year IS NULL OR t.year = 0) AS no_year,
+                      SUM(t.genre IS NULL OR TRIM(t.genre) = '') AS no_genre,
+                      SUM(t.track IS NULL OR t.track = 0) AS no_track,
+                      SUM(t.artist IS NULL OR TRIM(t.artist) = '') AS no_artist
+               FROM albums a JOIN tracks t ON t.album_id = a.id GROUP BY a.id"""):
+        if (r["kind"] or "") == "single":
+            continue
+        o = ov.get(r["id"]) or {}
+        gaps = []
+        if not (r["cover_path"] or r["cover_track"] or o.get("cover")):
+            gaps.append("cover")
+        if r["no_year"] and not o.get("year"):
+            gaps.append("year")
+        for k in ("genre", "track", "artist"):
+            if r[f"no_{k}"]:
+                gaps.append(k)
+        if gaps:
+            out[r["id"]] = {"gaps": gaps}
+    for r in con.execute("SELECT album_id, at FROM album_tagged"):
+        out.setdefault(r["album_id"], {})["tagged"] = r["at"]
+    return out
+
+
+def _mark_tagged(w, aid: str, how: str) -> None:
+    w.execute("INSERT OR REPLACE INTO album_tagged VALUES(?,?,?)", (aid, time.time(), how))
+
+
+@app.put("/api/album/{aid}/tagged")
+def set_tagged(aid: str, done: bool = True):
+    """Album von Hand als fertig getaggt markieren (done=true) oder die Markierung entfernen."""
+    if not db.connect().execute("SELECT 1 FROM albums WHERE id=?", (aid,)).fetchone():
+        raise HTTPException(404, "Album nicht gefunden")
+    with db.writing() as w:
+        if done:
+            _mark_tagged(w, aid, "hand")
+        else:
+            w.execute("DELETE FROM album_tagged WHERE album_id=?", (aid,))
+    _bump_version()
+    return {"ok": True, "tagged": done}
 
 
 @app.get("/api/kinds")
@@ -414,10 +470,16 @@ async def tags_write(request: Request):
     if done and new_id:
         # Neuer Albumname = neue Album-Nummer: Art und Kategorie mitnehmen
         with db.writing() as w:
+            for aid in {r["album_id"] for r in rows.values()} | {new_id[0]}:
+                cur = w.execute("SELECT album_id FROM tracks WHERE album_id=? LIMIT 1", (aid,)).fetchone()
+                if cur and body.get("mark", True):  # gespeichert im Tag-Editor = bearbeitet (nicht bei Sammeländerungen)
+                    _mark_tagged(w, aid, "editor")
             for old in {r["album_id"] for r in rows.values()} - {new_id[0]}:
+                w.execute("INSERT OR IGNORE INTO album_tagged SELECT ?, at, how FROM album_tagged WHERE album_id=?", (new_id[0], old))
                 for table, col in (("album_kinds", "id"), ("album_cats", "album_id")):
                     w.execute(f"INSERT OR IGNORE INTO {table} SELECT ?, {'kind' if table == 'album_kinds' else 'cat_id'} FROM {table} WHERE {col}=?",
                               (new_id[0], old))
+        _bump_version()
     return {"ok": not errors, "written": len(done), "errors": errors, "album_id": new_id[0] if new_id else None}
 
 
@@ -487,8 +549,10 @@ async def cover_set(aid: str, request: Request, embed: bool = True):
             d = json.loads(m[0])
             d.pop("cover", None)
             w.execute("UPDATE album_mb SET data=? WHERE album_id=?", (json.dumps(d, ensure_ascii=False), aid))
-    _bump_version()
     new_id = con.execute("SELECT album_id FROM tracks WHERE id=?", (rows[0]["id"],)).fetchone()
+    with db.writing() as w:
+        _mark_tagged(w, new_id[0] if new_id else aid, "editor")
+    _bump_version()
     return {"ok": not errors, "errors": errors, "album_id": new_id[0] if new_id else aid, "size": img.width}
 
 
