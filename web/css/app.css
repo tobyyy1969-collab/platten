@@ -710,6 +710,19 @@ h2.sec { font-size: 18px; margin: 0 0 10px; }
 .folder-item.on { font-weight: 700; color: var(--accent); }
 .btn[disabled] { opacity: .5; cursor: default; }
 
+/* Kategorien entfernen */
+.btn.danger, .link.danger, .sheet-item.danger-item b { color: var(--accent-ink, var(--accent)); }
+.btn.danger:hover { border-color: var(--accent); }
+.chip.cat-manage { border-style: dashed; background: transparent; }
+button.more-link { width: 100%; }
+
+/* Unterkategorien in der Seitenleiste einklappen */
+.nav-link.has-subs { display: flex; align-items: center; gap: 6px; }
+.nav-fold { margin-left: auto; width: 24px; height: 24px; display: inline-grid; place-items: center; border-radius: 6px; color: var(--side-muted, var(--muted)); cursor: pointer; }
+.nav-fold:hover, .nav-fold:focus-visible { background: var(--hover); color: var(--text); }
+.nav-fold svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.nav-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+
 /* Tag-Status: Häkchen (fertig getaggt) bzw. Ausrufezeichen (Angaben fehlen) am Cover */
 .lib-grid .tile { position: relative; }
 .tagmark { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; font-size: 13px; font-weight: 800; line-height: 1; color: #fff; flex: none; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }

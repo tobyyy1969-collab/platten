@@ -78,18 +78,46 @@ async function loadCats() {
   renderNavCats();
 }
 /** Eigene Unterkategorien in der Seitenleiste unter Solo-Alben, Sampler, Soundtracks. */
+/** Eingeklappte Gruppen in der Seitenleiste (z. B. die Unterkategorien unter „Sampler“), gemerkt im Browser. */
+let navFolded = new Set(store.get('navFolded', []));
+
 function renderNavCats() {
   $$('.nav-link.cat').forEach((a) => a.remove());
+  $$('.nav-fold').forEach((x) => x.remove());
+  const r = parseHash();
+  const activeCat = r.view === 'kat' ? catById(r.arg) : null;
   for (const [kind, view] of Object.entries(PARENT_VIEW)) {
-    let after = $(`.nav-link[data-nav="${view}"]`);
-    if (!after) continue;
-    for (const c of cats.filter((x) => x.parent === kind)) {
+    const head = $(`.nav-link[data-nav="${view}"]`);
+    if (!head) continue;
+    const subs = cats.filter((x) => x.parent === kind);
+    head.classList.toggle('has-subs', subs.length > 0);
+    if (!subs.length) continue;
+    // Gruppe mit der gerade geöffneten Kategorie bleibt sichtbar
+    const folded = navFolded.has(kind) && activeCat?.parent !== kind;
+    const t = document.createElement('span');
+    t.className = 'nav-fold'; t.setAttribute('role', 'button'); t.tabIndex = 0;
+    t.setAttribute('aria-expanded', String(!folded));
+    t.setAttribute('aria-label', `${folded ? 'Unterkategorien zeigen' : 'Unterkategorien einklappen'}: ${head.textContent.trim()}`);
+    t.title = folded ? 'Unterkategorien zeigen' : 'Unterkategorien einklappen';
+    t.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+    const toggle = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (navFolded.has(kind)) navFolded.delete(kind); else navFolded.add(kind);
+      store.set('navFolded', [...navFolded]);
+      renderNavCats();
+      $(`.nav-link[data-nav="${view}"] .nav-fold`)?.focus();
+    };
+    t.addEventListener('click', toggle);
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') toggle(e); });
+    head.append(t);
+    if (folded) continue;
+    let after = head;
+    for (const c of subs) {
       const a = document.createElement('a');
       a.className = 'nav-link sub cat'; a.href = `#/kat/${c.id}`; a.dataset.nav = `kat:${c.id}`; a.textContent = c.name;
       after.after(a); after = a;
     }
   }
-  const r = parseHash();
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (r.view === 'kat' ? `kat:${r.arg}` : r.view)));
 }
 const SOUNDTRACK = /soundtrack|filmmusik|\bo\.?s\.?t\b|original (motion picture|score|film|cast|tv|television)|music from (and inspired by )?(the )?(motion picture|film|movie|series|tv)|\bscore\b|musical/i;
@@ -210,12 +238,13 @@ async function route() {
   if (current.key) memory.set(current.key, { top: content.scrollTop, count: content.dataset.count | 0 });
   closeSheet();
   const r = parseHash();
-  current = { key: r.key, view: r.view };
+  current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
   const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
+  if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
   const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
@@ -243,7 +272,10 @@ function libraryHeader(view, arg) {
   const parentView = cat ? PARENT_VIEW[cat.parent] : view;
   const kindChips = albumView ? `<div class="chips"><span class="label">Art:</span>${[['alben', 'Alle'], ...Object.entries(KIND_TITLE)].map(([k, l]) => `<button class="chip" data-go="#/${k}" aria-pressed="${parentView === k}">${l}</button>`).join('')}</div>` : '';
   const subs = KIND_VIEWS[parentView] ? cats.filter((c) => c.parent === KIND_VIEWS[parentView]) : [];
-  const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Ohne Unterkategorie</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}</div>` : '';
+  const manage = albumView && cats.length ? '<button class="chip cat-manage" data-manage-cats title="Kategorien umbenennen oder löschen">Kategorien verwalten …</button>' : '';
+  const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Ohne Unterkategorie</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}${manage}</div>`
+    : manage ? `<div class="chips">${manage}</div>` : '';
+  const catTools = cat ? `<div class="row cat-tools" style="gap:10px"><button class="btn" data-cat-rename>Umbenennen</button><button class="btn danger" data-cat-delete>Kategorie „${esc(cat.name)}“ löschen</button></div>` : '';
   const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${prefs.sort === k}">${s.label}</button>`).join('')}</div>` : '';
   const fs = formatsInLibrary();
   const active = fs.includes(prefs.filter) ? prefs.filter : 'Alle';
@@ -255,7 +287,7 @@ function libraryHeader(view, arg) {
       <h1 class="page">${mobile() ? 'Bibliothek' : cat ? esc(cat.name) : KIND_TITLE[view] || tabs.find((t) => t[0] === view)?.[1] || 'Alben'}</h1>
       <div class="seg" role="group" aria-label="Ansicht">${tabs.map(([k, l]) => `<button data-go="#/${k}" aria-pressed="${view === k || (k === 'alben' && albumView)}">${l}</button>`).join('')}</div>
     </div>
-    ${kindChips}${catChips}${tagChips}
+    ${kindChips}${catChips}${catTools}${tagChips}
     <div class="row" style="gap:18px">${sortChips}${filters}${albumView ? `<button class="chip pick-toggle" data-pick aria-pressed="${!!pick}">${pick ? 'Mehrfachauswahl beenden' : 'Mehrere Alben bearbeiten'}</button>` : ''}${mobile() ? '' : `<label class="cols-slider" title="Wie viele Cover nebeneinander stehen">
       <span class="label">Pro Reihe:</span><input type="range" min="${COLS_MIN}" max="${COLS_MAX}" step="1" value="${prefs.cols}" data-cols aria-label="Cover pro Reihe"><output>${prefs.cols}</output></label>`}</div>
   </div>`;
@@ -268,6 +300,12 @@ function bindHeader() {
   $$('[data-tagf]', content).forEach((b) => b.addEventListener('click', () => { prefs.tags = b.dataset.tagf; store.set('tagFilter', prefs.tags); memory.delete(current.key); route(); }));
   content.querySelector('[data-marks]')?.addEventListener('click', () => { prefs.marks = !prefs.marks; store.set('tagMarks', prefs.marks); memory.delete(current.key); route(); });
   content.querySelector('[data-pick]')?.addEventListener('click', () => { pick = pick ? null : new Set(); pickQuery = ''; memory.delete(current.key); route(); });
+  content.querySelector('[data-manage-cats]')?.addEventListener('click', () => manageCatsDialog());
+  const cur = current.view === 'kat' ? catById(current.arg) : null;
+  if (cur) {
+    content.querySelector('[data-cat-delete]')?.addEventListener('click', () => deleteCatAsk(cur));
+    content.querySelector('[data-cat-rename]')?.addEventListener('click', () => manageCatsDialog(cur.id));
+  }
   const cols = content.querySelector('[data-cols]');
   if (cols) {
     applyCols(prefs.cols, cols);
@@ -317,16 +355,25 @@ function kindDialog(a, done) {
     ['soundtrack', 'Soundtrack', 'Musik aus Film, Serie oder Musical']];
   const html = main.map(([k, l, d]) => `<button class="sheet-item" data-k="${k}"><b>${l}${k === curKind && !curCat ? ' ✓' : ''}</b><span class="muted">${d}</span></button>
       ${cats.filter((c) => c.parent === k).map((c) => `<button class="sheet-item sub" data-cat="${c.id}"><b>${esc(c.name)}${String(c.id) === curCat ? ' ✓' : ''}</b></button>`).join('')}`).join('')
-    + `<button class="sheet-item" data-k=""><b>Automatisch erkennen${!curKind ? ' ✓' : ''}</b><span class="muted">BulldogBeats entscheidet selbst</span></button>
+    + `<button class="sheet-item" data-k=""><b>Automatisch erkennen${!curKind ? ' ✓' : ''}</b><span class="muted">${curKind ? 'Eigene Einordnung entfernen, ' : ''}BulldogBeats entscheidet selbst</span></button>
       <button class="sheet-item" data-new-cat><b>Neue Kategorie anlegen …</b><span class="muted">z. B. eine eigene Reihe unter Sampler</span></button>
       ${cats.length ? '<button class="sheet-item" data-manage-cats><b>Kategorien umbenennen oder löschen …</b></button>' : ''}`;
+  const inCat = catById(curCat);
+  const removeItem = inCat ? `<button class="sheet-item danger-item" data-uncat><b>Aus „${esc(inCat.name)}“ entfernen</b><span class="muted">Das Album bleibt unter ${KIND_TITLE[PARENT_VIEW[inCat.parent]]}, nur ohne Unterkategorie</span></button>` : '';
   const finish = async (label) => {
     memory.clear();
     merge();
     done();
     toast(`„${a.title}“ steht jetzt unter ${label}.`);
   };
-  sheet('Art des Albums', html, (el) => {
+  sheet('Art des Albums', removeItem + html, (el) => {
+    el.querySelector('[data-uncat]')?.addEventListener('click', async () => {
+      closeSheet();
+      try { await api.setCategory(a.id, null); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
+      delete catOf[a.id];
+      memory.clear(); merge(); done();
+      toast(`„${a.title}“ ist nicht mehr in „${inCat.name}“.`);
+    });
     $$('[data-k]', el).forEach((b) => b.addEventListener('click', async () => {
       closeSheet();
       try { await api.setKind(a.id, b.dataset.k); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
@@ -376,28 +423,63 @@ function newCatDialog(a, done) {
   });
 }
 
-function manageCatsDialog() {
-  const parentName = { solo: 'Solo-Alben', sampler: 'Sampler', soundtrack: 'Soundtracks' };
-  sheet('Kategorien', cats.map((c) => `<div class="cat-row" data-id="${c.id}">
-      <input value="${esc(c.name)}" aria-label="Name"><span class="muted">${parentName[c.parent]}</span>
-      <button class="link" data-del>Löschen</button></div>`).join('') + '<p class="muted" style="font-size:12.5px;margin:10px 0 0">Beim Löschen bleiben die Alben erhalten, sie stehen dann wieder nur unter Solo-Alben, Sampler oder Soundtracks.</p>', (el) => {
+const catCount = (id) => Object.values(catOf).filter((c) => String(c) === String(id)).length;
+
+/** Kategorie löschen, vorher nachfragen. Die Alben bleiben, nur die Unterkategorie verschwindet. */
+async function deleteCatAsk(c, after) {
+  const n = catCount(c.id);
+  const main = KIND_TITLE[PARENT_VIEW[c.parent]];
+  const what = n ? `${nf.format(n)} ${n === 1 ? 'Album steht' : 'Alben stehen'} darin. ${n === 1 ? 'Es bleibt erhalten und steht' : 'Sie bleiben erhalten und stehen'} danach wieder nur unter ${main}.` : 'Es steht kein Album darin.';
+  if (!confirm(`Kategorie „${c.name}“ löschen?\n\n${what}\nDie Musikdateien werden nicht verändert.`)) return false;
+  try { await api.deleteCategory(c.id); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return false; }
+  const id = String(c.id);
+  cats = cats.filter((x) => String(x.id) !== id);
+  for (const k of Object.keys(catOf)) if (String(catOf[k]) === id) delete catOf[k];
+  renderNavCats(); merge(); memory.clear();
+  toast(`Kategorie „${c.name}“ gelöscht.`);
+  if (current.view === 'kat' && String(current.arg) === id) location.hash = `#/${PARENT_VIEW[c.parent]}`;
+  else route();
+  after?.();
+  return true;
+}
+
+function manageCatsDialog(focusId) {
+  const order = ['solo', 'sampler', 'soundtrack'];
+  const list = [...cats].sort((x, y) => order.indexOf(x.parent) - order.indexOf(y.parent) || x.name.localeCompare(y.name, 'de'));
+  const html = (list.length ? list.map((c) => {
+    const n = catCount(c.id);
+    return `<div class="cat-row" data-id="${c.id}">
+      <input value="${esc(c.name)}" aria-label="Name"><span class="muted">${KIND_TITLE[PARENT_VIEW[c.parent]]} · ${nf.format(n)} ${n === 1 ? 'Album' : 'Alben'}</span>
+      <button class="link danger" data-del>Löschen</button></div>`;
+  }).join('') : '<p class="muted">Es gibt keine eigenen Kategorien.</p>')
+    + '<p class="muted" style="font-size:12.5px;margin:10px 0 0">Namen direkt im Feld ändern. Beim Löschen bleiben die Alben erhalten, sie stehen dann wieder nur unter Solo-Alben, Sampler oder Soundtracks. Einzelne Alben nimmst du über die Art auf der Albumseite oder mit „Mehrere Alben bearbeiten“ aus einer Kategorie.</p>'
+    + '<button class="btn" data-new style="margin-top:12px">Neue Kategorie anlegen …</button>';
+  sheet('Kategorien verwalten', html, (el) => {
     $$('.cat-row', el).forEach((row) => {
       const id = row.dataset.id;
       const inp = row.querySelector('input');
+      if (String(focusId) === id) setTimeout(() => { inp.focus(); inp.select(); }, 0);
       inp.addEventListener('change', async () => {
         const name = inp.value.trim();
-        if (!name) return;
-        try { await api.renameCategory(id, name); catById(id).name = name; renderNavCats(); toast('Umbenannt.'); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); }
+        if (!name) { inp.value = catById(id).name; return; }
+        try { await api.renameCategory(id, name); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
+        catById(id).name = name; renderNavCats(); memory.clear(); toast('Umbenannt.');
+        refreshBehindSheet();
       });
-      row.querySelector('[data-del]').onclick = async () => {
-        try { await api.deleteCategory(id); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); return; }
-        cats = cats.filter((c) => String(c.id) !== id);
-        for (const k of Object.keys(catOf)) if (String(catOf[k]) === id) delete catOf[k];
-        row.remove(); renderNavCats(); merge(); memory.clear();
-        if (current.view === 'kat') location.hash = '#/alben';
-      };
+      row.querySelector('[data-del]').onclick = () => deleteCatAsk(catById(id), () => manageCatsDialog());
     });
+    el.querySelector('[data-new]').onclick = () => newCatDialog(null, () => route());
   });
+}
+
+/** Seite hinter einem offenen Fenster neu zeichnen (z. B. neue Kategorienamen in den Chips). */
+function refreshBehindSheet() {
+  if (current.view === 'kat' || ALBUM_VIEWS.includes(current.view)) {
+    const back = $('.sheet-back');
+    back?.remove();
+    route();
+    if (back) document.body.append(back);
+  }
 }
 
 // ---------------------------------------------------------------- Mehrere Alben auf einmal bearbeiten
@@ -511,8 +593,10 @@ function bulkKindDialog(ids) {
   const html = `<p class="muted" style="margin:0 0 8px;font-size:13px">Gilt für ${nf.format(n)} ${n === 1 ? 'Album' : 'Alben'}. Das ändert nur BulldogBeats, nicht die Musikdateien.</p>`
     + main.map(([k, l, d]) => `<button class="sheet-item" data-k="${k}"><b>${l}</b><span class="muted">${d}</span></button>
       ${cats.filter((c) => c.parent === k).map((c) => `<button class="sheet-item sub" data-cat="${c.id}"><b>${esc(c.name)}</b></button>`).join('')}`).join('')
-    + `<button class="sheet-item" data-k=""><b>Automatisch erkennen</b><span class="muted">BulldogBeats entscheidet selbst</span></button>
+    + `<button class="sheet-item" data-k=""><b>Automatisch erkennen</b><span class="muted">Eigene Art und Kategorie entfernen, BulldogBeats entscheidet selbst</span></button>
       <button class="sheet-item" data-new-cat><b>Neue Kategorie anlegen …</b><span class="muted">z. B. eine eigene Reihe unter Sampler</span></button>`;
+  const inCats = ids.filter((id) => catOf[id]);
+  const uncat = inCats.length ? `<button class="sheet-item danger-item" data-uncat><b>Aus der Unterkategorie entfernen</b><span class="muted">${nf.format(inCats.length)} der ausgewählten Alben ${inCats.length === 1 ? 'steht' : 'stehen'} in einer Unterkategorie. Die Art (z. B. Sampler) bleibt.</span></button>` : '';
   const run = async (label, fn) => {
     closeSheet();
     toast(`${label}: 0 von ${nf.format(n)} …`);
@@ -523,7 +607,15 @@ function bulkKindDialog(ids) {
       : label === 'Automatisch' ? `${nf.format(n)} ${n === 1 ? 'Album wird' : 'Alben werden'} wieder automatisch eingeordnet.`
         : `${nf.format(n)} ${n === 1 ? 'Album steht' : 'Alben stehen'} jetzt unter ${label}.`);
   };
-  sheet('Art oder Kategorie für die Auswahl', html, (el) => {
+  sheet('Art oder Kategorie für die Auswahl', html.replace('</p>', '</p>' + uncat), (el) => {
+    el.querySelector('[data-uncat]')?.addEventListener('click', async () => {
+      closeSheet();
+      const errors = await eachLimited(inCats, 4, (id) => api.setCategory(id, null));
+      await afterBulk();
+      route();
+      toast(errors.length ? `${nf.format(inCats.length - errors.length)} Alben aus der Unterkategorie genommen, ${errors.length} nicht: ${errors[0]}`
+        : `${nf.format(inCats.length)} ${inCats.length === 1 ? 'Album ist' : 'Alben sind'} jetzt ohne Unterkategorie.`);
+    });
     $$('[data-k]', el).forEach((b) => b.addEventListener('click', () => {
       const k = b.dataset.k;
       run(k ? KIND_TITLE[PARENT_VIEW[k]] : 'Automatisch', (id) => api.setKind(id, k));
@@ -2381,11 +2473,13 @@ function viewOffline() {
   content.innerHTML = `<h1 class="page">Mehr</h1>
     <div class="stack" style="gap:10px;max-width:560px;margin-bottom:28px">
       <a class="box more-link" href="#/musikordner"><b>Musikordner</b><span class="muted">Welche Ordner auf dem Server eingelesen werden</span></a>
+      <button class="box more-link" data-manage-cats style="text-align:left"><b>Kategorien</b><span class="muted">Eigene Kategorien wie „Solo Deutsch“ umbenennen oder löschen</span></button>
       <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
       <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, Duplikate, kaputte Dateien</span></a>
     </div>
     <h2 class="sec">Offline</h2><div class="empty" style="text-align:left;padding:0">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
     FLAC wird dafür kleiner umgewandelt, damit es unterwegs weniger Platz braucht.</div>`;
+  content.querySelector('[data-manage-cats]').onclick = () => manageCatsDialog();
 }
 
 // ---------------------------------------------------------------- Klang: Lautstärkeangleich und Überblenden
