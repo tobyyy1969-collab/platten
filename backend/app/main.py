@@ -69,6 +69,7 @@ def startup() -> None:
         threading.Thread(target=_scan_loop, daemon=True, name="scan").start()
     if os.environ.get("BB_NO_PREFETCH") != "1":
         threading.Thread(target=musicbrainz.prefetch_loop, daemon=True, name="mb-prefetch").start()
+    threading.Thread(target=spotifyquelle.loop, args=(_cover_bytes,), daemon=True, name="spotify-quelle").start()
     if os.environ.get("BB_NO_LOUDNESS") != "1":
         threading.Thread(target=loudness.loop, daemon=True, name="loudness").start()
 

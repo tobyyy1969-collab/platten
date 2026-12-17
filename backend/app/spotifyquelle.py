@@ -176,3 +176,37 @@ def remove(track_id: int | None = None, file: str | None = None) -> bool:
     with db.writing() as w:
         w.execute("DELETE FROM spotify_quelle WHERE path=?", (r["path"],))
     return True
+
+
+def copy_playlist_tracks(cover: Callable[[str], bytes | None] | None = None) -> int:
+    """Alle eigenen Titel, die in Playlists stehen, aber noch nicht im Spotify-Ordner liegen, kopieren."""
+    if not enabled():
+        return 0
+    con = db.connect()
+    try:
+        ids = [r[0] for r in con.execute(
+            "SELECT DISTINCT t.id FROM playlist_local p JOIN tracks t ON t.path=p.path "
+            "WHERE p.path NOT IN (SELECT path FROM spotify_quelle)")]
+    except Exception:
+        return 0
+    n = 0
+    for tid in ids:
+        try:
+            copy(tid, cover)
+            n += 1
+        except Exception as e:
+            log.warning("Playlist-Titel %s nicht kopiert: %s", tid, e)
+    return n
+
+
+def loop(cover: Callable[[str], bytes | None] | None = None) -> None:
+    """Holt Titel nach, die schon vor dem Einrichten des Ordners in Playlists standen."""
+    time.sleep(30)
+    while True:
+        try:
+            n = copy_playlist_tracks(cover)
+            if n:
+                log.info("%d Playlist-Titel in den Spotify-Ordner kopiert", n)
+        except Exception as e:
+            log.warning("Spotify-Ordner nachholen: %s", e)
+        time.sleep(600)
