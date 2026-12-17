@@ -120,16 +120,28 @@ export async function call(path, { method = 'GET', body, query } = {}) {
   const url = new URL(path.startsWith('http') ? path : API + path);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, v);
   for (let attempt = 0; attempt < 4; attempt++) {
-    const r = await fetch(url, {
-      method,
-      headers: { Authorization: 'Bearer ' + await accessToken(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    // Nie endlos warten: eine Anfrage, die nach 20 s keine Antwort hat, wird neu gestellt.
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    let r;
+    try {
+      r = await fetch(url, {
+        method, signal: ctl.signal,
+        headers: { Authorization: 'Bearer ' + await accessToken(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      if (attempt === 3 || method !== 'GET') throw new Error(err.name === 'AbortError' ? 'Spotify antwortet nicht (Zeitüberschreitung).' : 'Keine Verbindung zu Spotify.');
+      continue;
+    }
+    clearTimeout(timer);
     if (r.status === 429) {
       const wait = parseInt(r.headers.get('Retry-After') || '2', 10);
       if (wait > 30) {
         const e = new Error(`Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa ${Math.max(1, Math.round(wait / 60))} Minuten geht es wieder.`);
         e.status = 429;
+        e.wait = wait;
         throw e;
       }
       await sleep(wait * 1000);
@@ -298,6 +310,11 @@ export async function addToPlaylist(id, uris) {
   for (let i = 0; i < uris.length; i += 100) {
     await callEither([`/playlists/${id}/items`, `/playlists/${id}/tracks`], { method: 'POST', body: { uris: uris.slice(i, i + 100) } });
   }
+}
+
+/** Einen Titel an Stelle position (0 = Anfang) einfügen. */
+export async function insertInPlaylist(id, uri, position) {
+  await callEither([`/playlists/${id}/items`, `/playlists/${id}/tracks`], { method: 'POST', body: { uris: [uri], position } });
 }
 
 /** Titel an Stelle position gegen eine andere Version tauschen: neue Version dort einfügen, alte entfernen. */
