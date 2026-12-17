@@ -17,6 +17,8 @@ services:
       # Nur zur Anzeige in der App (Seite "Musikordner"): wie die Ordner auf dem Server heißen.
       MUSIC_BASE_HOST: ${MUSIK_BASIS:-${FLAC_DIR}}
       FLAC_DIR_HOST: ${FLAC_DIR}
+      # Ordner für Kopien eigener Titel, den die Spotify-App am Mac als Quelle nutzt (leer = aus).
+      SPOTIFY_QUELLE_HOST: ${SPOTIFY_QUELLE:-}
     volumes:
       # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
       - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}
@@ -25,6 +27,8 @@ services:
       # Ohne MUSIK_BASIS in der .env ist das der FLAC-Ordner selbst.
       - ${MUSIK_BASIS:-${FLAC_DIR}}:/music/basis:${MUSIC_MODE:-ro}
       - ./data:/data
+      # Spotify-Quelle: hier legt die App Kopien (nie die Originale) eigener Titel ab.
+      - ${SPOTIFY_QUELLE:-./ohne-spotify-quelle}:/spotify-quelle
 
   # Optional: https://<server>.<tailnet>.ts.net auch direkt im Heimnetz (siehe README).
   # Einschalten mit COMPOSE_PROFILES=heimnetz in .env.
@@ -42,3 +46,23 @@ services:
       - ./Caddyfile.heimnetz:/etc/caddy/Caddyfile:ro
       - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
       - ./data/caddy:/data
+
+  # Optional: den Spotify-Ordner im Heimnetz freigeben, damit der Mac ihn im Finder verbinden kann
+  # (smb://<LAN_IP>/Spotify-Quelle). Einschalten mit COMPOSE_PROFILES=spotifyquelle in .env
+  # (mehrere Profile mit Komma, z. B. heimnetz,spotifyquelle). Nicht nötig, wenn der Server
+  # den Ordner schon anders freigibt.
+  spotifyquelle-freigabe:
+    image: dockurr/samba:latest
+    container_name: bulldogbeats-spotifyquelle
+    profiles: ["spotifyquelle"]
+    restart: unless-stopped
+    environment:
+      NAME: Spotify-Quelle
+      USER: ${SAMBA_BENUTZER:-juergen}
+      PASS: ${SAMBA_PASSWORT:-}
+      UID: ${PUID:-1000}
+      GID: ${PGID:-1000}
+    ports:
+      - "${LAN_IP:-0.0.0.0}:445:445"
+    volumes:
+      - ${SPOTIFY_QUELLE:-./ohne-spotify-quelle}:/shared

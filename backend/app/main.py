@@ -19,7 +19,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, config, db, folders, loudness, lyrics, musicbrainz, scanner, tagwrite
+from . import access, config, db, folders, loudness, lyrics, musicbrainz, scanner, spotifyquelle, tagwrite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -62,6 +62,7 @@ def _scan_loop() -> None:
 @app.on_event("startup")
 def startup() -> None:
     db.init()
+    spotifyquelle.init()
     folders.apply()
     (config.DATA_DIR / "covers").mkdir(parents=True, exist_ok=True)
     if os.environ.get("BB_NO_AUTOSCAN") != "1":
@@ -635,6 +636,110 @@ async def shared_put(key: str, request: Request):
     with db.writing() as w:
         w.execute("INSERT OR REPLACE INTO shared_cache VALUES(?,?,?)", (key, body.decode("utf-8"), time.time()))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- Eigene Titel in Spotify-Playlists
+
+def _pl_local(pid: str) -> list[dict]:
+    con = db.connect()
+    rows = con.execute(
+        "SELECT p.id AS entry, p.after, p.seq, t.* FROM playlist_local p LEFT JOIN tracks t ON t.path=p.path "
+        "WHERE p.playlist=? ORDER BY p.seq", (pid,)).fetchall()
+    gains = loudness.gains([r for r in rows if r["id"] is not None], album=False)
+    out = []
+    for r in rows:
+        e = {"entry": r["entry"], "after": r["after"], "seq": r["seq"]}
+        if r["id"] is None:
+            e["missing"] = True  # Datei nicht mehr in der Bibliothek
+        else:
+            e["track"] = _track_out(r, gains)
+        out.append(e)
+    return out
+
+
+@app.get("/api/playlist-local/{pid}")
+def playlist_local(pid: str):
+    return {"entries": _pl_local(pid)}
+
+
+@app.post("/api/playlist-local/{pid}")
+async def playlist_local_add(pid: str, request: Request):
+    """Body: {track: <id>, after: <Spotify-URI>|''|'$end', replace: <entry>?} – replace tauscht einen eigenen Eintrag."""
+    b = await request.json()
+    con = db.connect()
+    r = con.execute("SELECT path FROM tracks WHERE id=?", (int(b.get("track") or 0),)).fetchone()
+    if not r:
+        raise HTTPException(404, "Titel nicht gefunden")
+    after = str(b.get("after") or "")
+    with db.writing() as w:
+        if b.get("replace"):
+            w.execute("UPDATE playlist_local SET path=? WHERE id=? AND playlist=?", (r["path"], int(b["replace"]), pid))
+        else:
+            mx = w.execute("SELECT MAX(seq) FROM playlist_local WHERE playlist=?", (pid,)).fetchone()[0] or 0
+            w.execute("INSERT INTO playlist_local(playlist, path, after, seq, added) VALUES(?,?,?,?,?)",
+                      (pid, r["path"], after, mx + 1, time.time()))
+    out = {"entries": _pl_local(pid)}
+    # Gleich auch in den Spotify-Ordner kopieren, damit der Titel in der Spotify-App auftaucht.
+    if spotifyquelle.enabled():
+        try:
+            out["spotify_quelle"] = await anyio.to_thread.run_sync(
+                lambda: spotifyquelle.copy(int(b.get("track")), _cover_bytes))
+        except Exception as e:
+            out["spotify_quelle"] = {"error": str(e)}
+    return out
+
+
+# ---------------------------------------------------------------- Spotify-Quelle (Kopien für die Spotify-App)
+
+def _cover_bytes(aid: str) -> bytes | None:
+    try:
+        r = cover(aid, 600)
+        return open(r.path, "rb").read()
+    except Exception:
+        return None
+
+
+@app.get("/api/spotify-quelle")
+def sq_status():
+    return spotifyquelle.status()
+
+
+@app.get("/api/spotify-quelle/ids")
+def sq_ids():
+    return {"ids": spotifyquelle.track_ids(), "enabled": spotifyquelle.enabled()}
+
+
+@app.put("/api/spotify-quelle/format")
+def sq_format(fmt: str):
+    try:
+        spotifyquelle.set_format(fmt)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return spotifyquelle.status()
+
+
+@app.post("/api/spotify-quelle/{tid}")
+def sq_copy(tid: int):
+    try:
+        return spotifyquelle.copy(tid, _cover_bytes)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.delete("/api/spotify-quelle")
+def sq_remove(track: int | None = None, file: str | None = None):
+    if not spotifyquelle.remove(track, file):
+        raise HTTPException(404, "nicht im Spotify-Ordner")
+    return spotifyquelle.status()
+
+
+@app.delete("/api/playlist-local/{pid}/{entry}")
+def playlist_local_remove(pid: str, entry: int):
+    with db.writing() as w:
+        w.execute("DELETE FROM playlist_local WHERE id=? AND playlist=?", (entry, pid))
+    return {"entries": _pl_local(pid)}
 
 
 @app.get("/api/lyrics")

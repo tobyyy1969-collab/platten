@@ -80,6 +80,21 @@ Die https-Adresse in Safari öffnen, Teilen-Knopf, „Zum Home-Bildschirm“.
 git pull && docker compose up -d --build
 ```
 
+## Eigene Titel in der Spotify-App (Spotify-Ordner)
+
+BulldogBeats legt eigene Titel auf Wunsch als **Kopie** (nie verschoben) in einen Ordner, den die
+Spotify-App am Mac als Quelle für „Lokale Dateien“ nutzt. So kommen sie in Spotify-Playlists und mit
+der heruntergeladenen Playlist aufs iPhone.
+
+1. Auf dem Server: `mkdir -p /mnt/musik/Spotify-Quelle`, in `.env` `SPOTIFY_QUELLE=/mnt/musik/Spotify-Quelle`.
+2. Freigabe für den Mac (falls der Ordner nicht schon anders erreichbar ist): `SAMBA_PASSWORT=…` in `.env`
+   und `spotifyquelle` zu `COMPOSE_PROFILES` hinzufügen (z. B. `COMPOSE_PROFILES=heimnetz,spotifyquelle`).
+3. `docker compose up -d --build`.
+4. Mac: Finder → Gehe zu → Mit Server verbinden → `smb://192.168.178.20/Spotify-Quelle`.
+   Spotify → Einstellungen → Lokale Dateien anzeigen → Quelle hinzufügen → diesen Ordner.
+5. In BulldogBeats: „+“ am Titel → „Für die Spotify-App bereitstellen“ (passiert auch automatisch beim
+   Hinzufügen eines eigenen Titels zu einer Playlist). Seite „Spotify-Ordner“ zeigt alles, Format FLAC oder MP3.
+
 ## Aufbau
 
 ```
