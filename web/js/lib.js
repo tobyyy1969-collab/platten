@@ -120,6 +120,11 @@ export const api = {
   plLocalAdd: (pid, body) => fetch(`/api/playlist-local/${encodeURIComponent(pid)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   plLocalDel: (pid, entry) => fetch(`/api/playlist-local/${encodeURIComponent(pid)}/${entry}`, { method: 'DELETE' }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+  sq: () => get('/api/spotify-quelle'),
+  sqIds: () => get('/api/spotify-quelle/ids'),
+  sqCopy: (tid) => fetch(`/api/spotify-quelle/${tid}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
+  sqRemove: (q) => fetch(`/api/spotify-quelle?${new URLSearchParams(q)}`, { method: 'DELETE' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
+  sqFormat: (fmt) => fetch(`/api/spotify-quelle/format?fmt=${fmt}`, { method: 'PUT' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   lyricsDe: (artist, title) => get(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),
 };
 
