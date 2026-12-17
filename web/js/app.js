@@ -15,7 +15,19 @@ const mobile = () => matchMedia('(max-width: 820px)').matches;
 const nf = new Intl.NumberFormat('de-DE');
 
 const lib = { local: [], albums: [], byId: new Map(), byKey: new Map(), version: null };
-const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}) };
+const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11) };
+const COLS_MIN = 10, COLS_MAX = 20;
+/** Cover pro Reihe in der Übersicht (Mac): setzt die CSS-Variable und die Füllung des Schiebereglers. */
+function applyCols(n, input) {
+  n = Math.min(COLS_MAX, Math.max(COLS_MIN, Math.round(Number(n) || 11)));
+  content.style.setProperty('--cols', n);
+  if (input) {
+    input.style.setProperty('--p', `${((n - COLS_MIN) / (COLS_MAX - COLS_MIN)) * 100}%`);
+    const out = input.parentElement.querySelector('output');
+    if (out) out.textContent = n;
+  }
+  return n;
+}
 const memory = new Map(); // Scrollposition und geladene Menge je Ansicht
 let current = { key: '', view: '' };
 
@@ -254,7 +266,8 @@ function libraryHeader(view, arg) {
       <div class="seg" role="group" aria-label="Ansicht">${tabs.map(([k, l]) => `<button data-go="#/${k}" aria-pressed="${view === k || (k === 'alben' && albumView)}">${l}</button>`).join('')}</div>
     </div>
     ${kindChips}${catChips}${catTools}
-    <div class="row" style="gap:18px">${sortChips}${filters}${albumView ? `<button class="chip pick-toggle" data-pick aria-pressed="${!!pick}">${pick ? 'Mehrfachauswahl beenden' : 'Mehrere Alben bearbeiten'}</button>` : ''}</div>
+    <div class="row" style="gap:18px">${sortChips}${filters}${albumView ? `<button class="chip pick-toggle" data-pick aria-pressed="${!!pick}">${pick ? 'Mehrfachauswahl beenden' : 'Mehrere Alben bearbeiten'}</button>` : ''}${mobile() ? '' : `<label class="cols-slider" title="Wie viele Cover nebeneinander stehen">
+      <span class="label">Pro Reihe:</span><input type="range" min="${COLS_MIN}" max="${COLS_MAX}" step="1" value="${prefs.cols}" data-cols aria-label="Cover pro Reihe"><output>${prefs.cols}</output></label>`}</div>
   </div>`;
 }
 
@@ -268,6 +281,12 @@ function bindHeader() {
   if (cur) {
     content.querySelector('[data-cat-delete]')?.addEventListener('click', () => deleteCatAsk(cur));
     content.querySelector('[data-cat-rename]')?.addEventListener('click', () => manageCatsDialog(cur.id));
+  }
+  const cols = content.querySelector('[data-cols]');
+  if (cols) {
+    applyCols(prefs.cols, cols);
+    cols.addEventListener('input', () => { prefs.cols = applyCols(cols.value, cols); });
+    cols.addEventListener('change', () => store.set('cols', prefs.cols));
   }
 }
 
@@ -781,7 +800,7 @@ async function viewLibrary(r, mem) {
     ? `<div class="empty"><strong>Hier ist noch nichts.</strong><br>${KIND_VIEWS[view] && lib.albums.some((a) => a.kind === KIND_VIEWS[view])
       ? 'Alle Alben dieser Art stehen in einer Unterkategorie, siehe oben.'
       : 'Auf jeder Albumseite kannst du oben einstellen, ob es ein Solo-Album, ein Sampler oder ein Soundtrack ist.'}</div>` : '';
-  content.innerHTML = libraryHeader(view, r.arg) + (noneOfKind || (lib.albums.length ? '<div class="grid" id="grid"></div>' : emptyLibrary()));
+  content.innerHTML = libraryHeader(view, r.arg) + (noneOfKind || (lib.albums.length ? '<div class="grid lib-grid" id="grid"></div>' : emptyLibrary()));
   bindHeader();
   if (!lib.albums.length || noneOfKind) return;
   const grid = $('#grid');
@@ -822,7 +841,7 @@ async function viewLibrary(r, mem) {
     }
     content.insertAdjacentHTML('beforeend', [...groups].map(([k, as]) => `<section class="stack" style="gap:14px;margin-bottom:30px">
       <h2 class="section">${esc(k)} <span class="muted" style="font-size:14px;font-weight:500">${as.length} ${as.length === 1 ? 'Album' : 'Alben'}</span></h2>
-      <div class="grid small">${as.map((a) => albumTile(a, `${a.year || ''} · ${a.artist}`)).join('')}</div></section>`).join(''));
+      <div class="grid lib-grid">${as.map((a) => albumTile(a, `${a.year || ''} · ${a.artist}`)).join('')}</div></section>`).join(''));
   }
 }
 
@@ -923,6 +942,7 @@ async function viewAlbum(r) {
         <div class="tracks">${rows}</div>
       </div>
       <aside class="stack" style="gap:16px">
+        ${STAGE}
         <div class="box"><h3>Dieses Album gibt es</h3>
           ${['FLAC', 'MP3'].filter((f) => a.sources[f] || lib.local.some((x) => x.formats.includes(f))).map((f) => a.sources[f] ? `<span>als ${f} auf dem Server (${esc(sourceLabel(f, a.sources[f]))})</span>` : `<span class="muted">nicht als ${f}</span>`).join('')}
           ${spotifyLine()}
@@ -932,6 +952,8 @@ async function viewAlbum(r) {
       </aside>
     </div>`;
     albumMb(a);
+    const ids = new Set(Object.values(a.sources).flat().map((t) => String(t.id)));
+    mountStage(coverSrc(a, 600), (t) => t.album_id === a.id || ids.has(String(t.id)));
     $$('[data-src]', content).forEach((b) => b.addEventListener('click', () => {
       src = b.dataset.src; prefs.source[a.id] = src; store.set('source', prefs.source); render();
     }));
@@ -1848,6 +1870,7 @@ const AUTO_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11l
 const stageInfo = new Map();
 const stagePics = new Map();
 let stageFallback = '';
+let stageOnly = null; // Albumseite: Bühne nur zeigen, wenn ein Titel dieses Albums läuft
 let stageKey = '';
 let stageLines = null;
 let stageLast = -2;
@@ -1860,8 +1883,9 @@ const stageBuf = new Uint8Array(128);
 
 const mainArtist = (a) => String(a || '').split(/\s*(?:,|;|\bfeat\.?|\bft\.|\bfeaturing\b)\s*/i)[0].trim();
 
-function mountStage(fallback) {
+function mountStage(fallback, only) {
   stageFallback = fallback || '';
+  stageOnly = only || null;
   stageKey = '';
   const el = content.querySelector('#stage');
   if (!el) return;
@@ -1894,6 +1918,13 @@ function renderStage() {
   const el = content.querySelector('#stage');
   if (!el) { stopStageLoop(); return; }
   const t = player.current;
+  const off = !!stageOnly && !(t && stageOnly(t));
+  el.hidden = off;
+  el.closest('.album-layout')?.classList.toggle('has-stage', !off);
+  if (off) {
+    if (stageKey !== 'off') { stageKey = 'off'; stageLines = null; stopStageLoop(); el.innerHTML = ''; }
+    return;
+  }
   const key = t ? String(t.id) : 'idle';
   if (key === stageKey) { stageState(); return; }
   stageKey = key;
