@@ -194,7 +194,7 @@ function tagMark(a) {
   if (!prefs.marks) return '';
   const st = tagState(a);
   if (st === 'done') return `<span class="tagmark done" title="Fertig getaggt (${fmtDay(a.tagged)})${a.gaps?.length ? ` – fehlt noch: ${esc(gapText(a))}` : ''}" aria-label="Fertig getaggt"></span>`;
-  if (st === 'gaps') return `<span class="tagmark gaps" title="Fehlt in den Dateien: ${esc(gapText(a))}" aria-label="Tags unvollständig">!</span>`;
+  // Kein Ausrufezeichen für noch nicht getaggte Alben (Jürgen 19.12.) – nur das Häkchen bleibt.
   return '';
 }
 
