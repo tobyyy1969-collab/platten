@@ -1,5 +1,5 @@
 // BulldogBeats – Oberfläche
-import { api, badges, collator, coverHtml, coverSrc, esc, fmtDuration, fmtTime, initials, colorsFor, setVersion, shared, sortName, store } from './lib.js';
+import { api, badges, collator, coverColor, coverHtml, coverSrc, esc, hexRgb, tintOf, fmtDuration, fmtTime, initials, colorsFor, setVersion, shared, sortName, store } from './lib.js';
 import { Player, IOS, soundSupported } from './player.js';
 import * as spotify from './spotify.js';
 import * as tidal from './tidal.js';
@@ -194,7 +194,7 @@ function tagMark(a) {
   if (!prefs.marks) return '';
   const st = tagState(a);
   if (st === 'done') return `<span class="tagmark done" title="Fertig getaggt (${fmtDay(a.tagged)})${a.gaps?.length ? ` – fehlt noch: ${esc(gapText(a))}` : ''}" aria-label="Fertig getaggt"></span>`;
-  if (st === 'gaps') return `<span class="tagmark gaps" title="Fehlt in den Dateien: ${esc(gapText(a))}" aria-label="Tags unvollständig">!</span>`;
+  // Kein Ausrufezeichen für noch nicht getaggte Alben (Jürgen 19.12.) – nur das Häkchen bleibt.
   return '';
 }
 
@@ -234,9 +234,27 @@ function parseHash() {
   return { view: parts[0] || 'alben', arg: parts.slice(1).join('/'), params: new URLSearchParams(qs || ''), key: h };
 }
 
+/** Coverfarben: Seite bzw. Player in der Farbe des Covers einfärben (Jürgen 19.12.). */
+async function albumTint(album, el, key) {
+  const rgb = (await coverColor(coverSrc(album, 300))) || hexRgb(colorsFor(album.id || album.title)[0]);
+  if (!rgb || (key && current.key !== key)) return;
+  const t = tintOf(rgb);
+  el.style.setProperty('--cv', t.cv);
+  el.style.setProperty('--cv-ink', t.ink);
+  el.style.setProperty('--cv-soft', t.soft);
+  el.classList.add('tinted');
+}
+function clearTint() {
+  content.classList.remove('tinted');
+  content.style.removeProperty('--cv');
+  content.style.removeProperty('--cv-ink');
+  content.style.removeProperty('--cv-soft');
+}
+
 async function route() {
   if (current.key) memory.set(current.key, { top: content.scrollTop, count: content.dataset.count | 0 });
   closeSheet();
+  clearTint();
   const r = parseHash();
   current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
@@ -1011,9 +1029,7 @@ async function viewAlbum(r) {
     }).join('');
     const wikiQ = `${a.title} ${a.artist === VA ? '' : a.artist}`;
     const canPlaylist = a.sources.Spotify && spotify.isConnected();
-    content.innerHTML = `<div class="album-layout">
-      <div class="stack" style="gap:28px;min-width:0">
-        <div class="album-head">${coverHtml(a, 600)}
+    content.innerHTML = `<section class="album-hero"><div class="album-head">${coverHtml(a, 600)}
           <div class="stack" style="gap:10px;min-width:0">
             <button class="kicker kind-btn" data-act="kind" title="Art ändern">${KIND_LABEL[lib.byId.get(a.id)?.kind || a.kind] || (a.compilation ? 'Sampler' : 'Album')}${catById(catOf[a.id]) ? ` · ${esc(catById(catOf[a.id]).name)}` : ''} <span aria-hidden="true">▾</span></button>
             <h1 class="album-title">${esc(a.title)}</h1>
@@ -1024,7 +1040,9 @@ async function viewAlbum(r) {
               <div class="seg" role="group" aria-label="Quelle">${formats().map((f) => `<button data-src="${f}" aria-pressed="${f === src}">${f}<span class="sub">${esc(sourceLabel(f, a.sources[f]))}</span></button>`).join('')}</div>
             </div>
           </div>
-        </div>
+        </div></section>
+    <div class="album-layout">
+      <div class="stack" style="gap:28px;min-width:0">
         <div class="row album-actions">
           <button class="btn primary" data-act="play"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>Abspielen</button>
           <button class="btn" data-act="shuffle">Zufällig</button>
@@ -1047,6 +1065,7 @@ async function viewAlbum(r) {
       </aside>
     </div>`;
     albumMb(a);
+    albumTint(a, content, r.key);
     const ids = new Set(Object.values(a.sources).flat().map((t) => String(t.id)));
     mountStage(coverSrc(a, 600), (t) => t.album_id === a.id || ids.has(String(t.id)));
     $$('[data-src]', content).forEach((b) => b.addEventListener('click', () => {
@@ -3055,6 +3074,13 @@ function updateTrack() {
   document.body.classList.toggle('no-track', !t);
   if (!t) return;
   $('#pb-cover').innerHTML = coverHtml(albumFor(t), 120);
+  const pb = $('#playerbar'), al = albumFor(t);
+  pb.dataset.tintFor = String(t.id);
+  coverColor(coverSrc(al, 120)).then((rgb) => {
+    if (pb.dataset.tintFor !== String(t.id)) return;
+    rgb = rgb || hexRgb(colorsFor(al.id || al.title)[0]);
+    if (rgb) { pb.style.setProperty('--pv', tintOf(rgb).cv); pb.classList.add('tinted'); } else pb.classList.remove('tinted');
+  });
   $('#pb-title').textContent = t.title;
   $('#pb-sub').textContent = `${t.artist} · ${t.format}`;
   document.title = `${t.title} – ${t.artist}`;

@@ -738,3 +738,19 @@ button.more-link { width: 100%; }
 @media (prefers-color-scheme: dark) { .tag-status .tag-gaps { color: #F0A040; } }
 :root[data-theme="dark"] .tag-status .tag-gaps { color: #F0A040; }
 :root[data-theme="light"] .tag-status .tag-gaps { color: #B85F00; }
+
+/* Coverfarben (Entwurf 1, Jürgen 19.12.2026): Albumseite und Player in der Farbe des Covers */
+.album-hero { margin: -28px -28px 28px; padding: 36px 28px 30px; transition: background-color 0.5s, color 0.5s; }
+.content { transition: background-color 0.5s; }
+.content.tinted { background: color-mix(in srgb, var(--cv) 14%, var(--bg)); }
+.content.tinted .album-hero { background: var(--cv); color: var(--cv-ink); --text: var(--cv-ink); --muted: color-mix(in srgb, var(--cv-ink) 80%, var(--cv)); --seg: color-mix(in srgb, var(--cv-ink) 14%, transparent); --card: var(--cv-soft); }
+.content.tinted .album-hero a, .content.tinted .album-hero .kind-btn { color: var(--cv-ink); }
+.content.tinted .album-hero a:hover, .content.tinted .album-hero .kind-btn:hover { color: var(--cv-ink); text-decoration: underline; }
+.content.tinted .album-hero .cover { box-shadow: 0 4px 8px rgba(0, 0, 0, 0.18), 0 22px 44px rgba(0, 0, 0, 0.32); }
+.content.tinted .btn.primary { background: var(--cv); border-color: var(--cv); color: var(--cv-ink); }
+.content.tinted .btn.primary:hover { background: var(--cv); filter: brightness(0.92); }
+.content.tinted .track { border-bottom-color: color-mix(in srgb, var(--cv) 22%, var(--line-soft)); }
+.playerbar { transition: background-color 0.6s; }
+.playerbar.tinted { background: color-mix(in srgb, var(--pv) 42%, #0B0907); }
+@media (max-width: 820px) { .album-hero { margin: -10px -16px 20px; padding: 26px 16px 22px; } .album-layout.has-stage { grid-template-columns: minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .album-hero, .content, .playerbar { transition: none; } }

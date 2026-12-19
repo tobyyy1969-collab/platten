@@ -54,6 +54,55 @@ export function coverHtml(album, size = 300, opts = {}) {
     <span class="ph-artist">${esc(album.artist)}</span><span class="ph-title">${esc(album.title)}</span>${img}</div>`;
 }
 
+/** Leitfarbe eines Covers (Entwurf „Coverfarben“, Jürgen 19.12.): häufigster bunter Farbton, sonst Durchschnitt. null, wenn das Bild nicht lesbar ist. */
+const colorCache = new Map();
+export function coverColor(src) {
+  if (!src) return Promise.resolve(null);
+  if (colorCache.has(src)) return colorCache.get(src);
+  const p = new Promise((res) => {
+    const img = new Image();
+    if (/^https?:/.test(src) && !src.startsWith(location.origin)) img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 32;
+        const g = c.getContext('2d', { willReadFrequently: true });
+        g.drawImage(img, 0, 0, 32, 32);
+        const d = g.getImageData(0, 0, 32, 32).data;
+        const buckets = new Map(); let ar = 0, ag = 0, ab = 0, n = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const r = d[i], gg = d[i + 1], b = d[i + 2];
+          ar += r; ag += gg; ab += b; n++;
+          const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), l = (mx + mn) / 510;
+          if (l < 0.08 || l > 0.94) continue;
+          const w = 0.3 + (mx ? (mx - mn) / mx : 0);
+          const key = ((r >> 5) << 6) | ((gg >> 5) << 3) | (b >> 5);
+          const e = buckets.get(key) || { w: 0, r: 0, g: 0, b: 0 };
+          e.w += w; e.r += r * w; e.g += gg * w; e.b += b * w; buckets.set(key, e);
+        }
+        let best = null;
+        for (const e of buckets.values()) if (!best || e.w > best.w) best = e;
+        res(best && best.w > n * 0.05 ? [best.r / best.w, best.g / best.w, best.b / best.w].map(Math.round) : [ar / n, ag / n, ab / n].map(Math.round));
+      } catch { res(null); }
+    };
+    img.onerror = () => res(null);
+    img.src = src;
+  });
+  colorCache.set(src, p);
+  return p;
+}
+
+/** Farbe als CSS-Werte plus gut lesbare Schriftfarbe darauf. */
+export function tintOf(rgb) {
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const lum = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+  const dark = lum > 0.2; // helle Farbe → dunkle Schrift
+  const soft = rgb.map((v) => Math.round(dark ? v + (255 - v) * 0.5 : v * 0.62));
+  return { cv: `rgb(${rgb.join(', ')})`, ink: dark ? '#1E1916' : '#FFF8F0', soft: `rgb(${soft.join(', ')})` };
+}
+
+/** Hex-Farbe (#RRGGBB) als [r, g, b]. */
+export const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h || ''); return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null; };
+
 export function initials(name) {
   const parts = String(name || '?').replace(/^(The|Die|Der|Das) /i, '').split(/\s+/).filter(Boolean);
   return ((parts[0]?.[0] || '?') + (parts[1]?.[0] || '')).toUpperCase();
