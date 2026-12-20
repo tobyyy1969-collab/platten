@@ -132,6 +132,13 @@ async function get(url) {
   return r.json();
 }
 
+async function send(method, url, body) {
+  const r = await fetch(url, body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(d.detail || `Fehler ${r.status}`); e.status = r.status; throw e; }
+  return d;
+}
+
 export const api = {
   status: () => get('/api/status'),
   albums: () => get('/api/albums'),
@@ -174,6 +181,21 @@ export const api = {
   sqCopy: (tid) => fetch(`/api/spotify-quelle/${tid}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   sqRemove: (q) => fetch(`/api/spotify-quelle?${new URLSearchParams(q)}`, { method: 'DELETE' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   sqFormat: (fmt) => fetch(`/api/spotify-quelle/format?fmt=${fmt}`, { method: 'PUT' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
+  // Playlists ordnen und spiegeln
+  plOrg: () => get('/api/pl/org'),
+  plFolderAdd: (name, parent) => send('POST', '/api/pl/folders', { name, parent }),
+  plFolderPut: (id, body) => send('PUT', `/api/pl/folders/${id}`, body),
+  plFolderDel: (id) => send('DELETE', `/api/pl/folders/${id}`),
+  plFolderOrder: (parent, ids) => send('PUT', '/api/pl/folder-order', { parent, ids }),
+  plMeta: (pid, body) => send('PUT', `/api/pl/meta/${encodeURIComponent(pid)}`, body),
+  plOrder: (folder, ids) => send('PUT', '/api/pl/order', { folder, ids }),
+  plTrash: (pid, info) => send('POST', `/api/pl/trash/${encodeURIComponent(pid)}`, info),
+  plTrashDel: (pid, restored = true) => send('DELETE', `/api/pl/trash/${encodeURIComponent(pid)}?restored=${restored}`),
+  spServerDel: () => send('DELETE', '/api/spotify-server'),
+  mirrorAdd: (body) => send('POST', '/api/mirrors', body),
+  mirrorRun: (id) => send('POST', `/api/mirrors/${id}/run`),
+  mirrorPut: (id, body) => send('PUT', `/api/mirrors/${id}`, body),
+  mirrorDel: (id) => send('DELETE', `/api/mirrors/${id}`),
   lyricsDe: (artist, title) => get(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),
 };
 

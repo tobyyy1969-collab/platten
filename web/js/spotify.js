@@ -13,7 +13,8 @@ const SCOPES = [
   'user-read-playback-state', 'user-modify-playback-state', 'user-read-currently-playing',
   'playlist-read-private', 'playlist-read-collaborative', 'playlist-modify-private', 'playlist-modify-public',
 ].join(' ');
-const K = { token: 'bb.spotify.token', verifier: 'bb.spotify.verifier', albums: 'bb.spotify.albums', device: 'bb.spotify.device', back: 'bb.spotify.back' };
+const SERVER_SCOPES = 'playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-read-private';
+const K = { token: 'bb.spotify.token', verifier: 'bb.spotify.verifier', sverifier: 'bb.spotify.sverifier', albums: 'bb.spotify.albums', device: 'bb.spotify.device', back: 'bb.spotify.back' };
 
 let clientId = '';
 let token = null; // { access, refresh, expires }
@@ -44,7 +45,19 @@ export async function init(id) {
     const params = new URLSearchParams(location.search);
     const back = ls.get(K.back) || '#/alben';
     history.replaceState(null, '', '/' + back);
-    if (params.get('code')) await exchangeCode(params.get('code'));
+    if (params.get('state') === 'server') {
+      // Zweite Anmeldung nur für den Server (Spiegel): Code und Prüfschlüssel gehen an den Server,
+      // der sie selbst eintauscht. Die Anmeldung im Browser bleibt davon unberührt.
+      const verifier = ls.get(K.sverifier);
+      ls.del(K.sverifier);
+      if (!params.get('code')) { serverLoginResult = { error: 'Spotify-Anmeldung für den Server abgebrochen.' }; }
+      else {
+        const r = await fetch('/api/spotify-server', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: params.get('code'), verifier, redirect_uri: redirectUri() }) });
+        const d = await r.json().catch(() => ({}));
+        serverLoginResult = r.ok ? { ok: true, user: d.user } : { error: d.detail || 'Spotify-Anmeldung für den Server hat nicht geklappt.' };
+      }
+    } else if (params.get('code')) await exchangeCode(params.get('code'));
     else if (params.get('error')) throw new Error(params.get('error') === 'access_denied' ? 'Spotify-Anmeldung abgebrochen' : 'Spotify-Anmeldung fehlgeschlagen: ' + params.get('error'));
   }
   if (isConnected()) {
@@ -66,6 +79,25 @@ export async function login() {
   const q = new URLSearchParams({
     client_id: clientId, response_type: 'code', redirect_uri: redirectUri(),
     code_challenge_method: 'S256', code_challenge: challenge, scope: SCOPES,
+  });
+  location.href = `${AUTH}/authorize?${q}`;
+}
+
+/** Ergebnis der Server-Anmeldung nach der Rückkehr von Spotify (einmal abholen). */
+let serverLoginResult = null;
+export function takeServerLoginResult() { const r = serverLoginResult; serverLoginResult = null; return r; }
+
+/** Eigene Spotify-Anmeldung für den Server, damit er Spiegel auch ohne offenen Browser auffrischt. */
+export async function serverLogin(back) {
+  if (!clientId) throw new Error('Auf dem Server ist noch keine Spotify-Client-ID eingetragen.');
+  if (!secureOk()) throw new Error('Spotify braucht die sichere Adresse (https://…ts.net).');
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  ls.set(K.sverifier, verifier);
+  ls.set(K.back, back || location.hash || '#/playlists');
+  const q = new URLSearchParams({
+    client_id: clientId, response_type: 'code', redirect_uri: redirectUri(), state: 'server',
+    code_challenge_method: 'S256', code_challenge: challenge, scope: SERVER_SCOPES, show_dialog: 'true',
   });
   location.href = `${AUTH}/authorize?${q}`;
 }
@@ -333,6 +365,28 @@ export async function removeFromPlaylist(id, uri) {
     await call(`/playlists/${id}/tracks`, { method: 'DELETE', body: { tracks: [{ uri }] } });
   }
 }
+
+/** Playlist löschen. Spotify kennt kein endgültiges Löschen: Die Playlist verlässt die Bibliothek
+ *  (wie in der Spotify-App) und lässt sich durch erneutes Folgen zurückholen. */
+export async function deletePlaylist(id) {
+  try {
+    await call('/me/library', { method: 'DELETE', query: { uris: `spotify:playlist:${id}` } });
+  } catch (e) {
+    if (![403, 404, 405].includes(e.status)) throw e;
+    await call(`/playlists/${id}/followers`, { method: 'DELETE' });
+  }
+}
+
+export async function restorePlaylist(id) {
+  try {
+    await call('/me/library', { method: 'PUT', query: { uris: `spotify:playlist:${id}` } });
+  } catch (e) {
+    if (![403, 404, 405].includes(e.status)) throw e;
+    await call(`/playlists/${id}/followers`, { method: 'PUT' });
+  }
+}
+
+export const renamePlaylist = (id, name) => call(`/playlists/${id}`, { method: 'PUT', body: { name } });
 
 // ---------------------------------------------------------------- Abgleich lokal ↔ Spotify
 export function norm(s) {
