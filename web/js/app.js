@@ -263,7 +263,9 @@ async function route() {
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
-  $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
+  if (['playlist', 'playlists'].includes(r.view) || $('.nav-link.pl-item.active')) renderNavPlaylists();
+  const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}` : null;
+  $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (plKey || navKey)));
   const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
@@ -2282,8 +2284,9 @@ function connectPrompt(what) {
 }
 
 let playlistCache = null;
+let plList = null; // zuletzt geladene Spotify-Playlists (für die Seitenleiste)
 async function loadPlaylists(force = false) {
-  if (!playlistCache || force) playlistCache = spotify.playlists().catch((e) => { playlistCache = null; throw e; });
+  if (!playlistCache || force) playlistCache = spotify.playlists().then((l) => (plList = l)).catch((e) => { playlistCache = null; throw e; });
   return playlistCache;
 }
 
@@ -2298,6 +2301,183 @@ async function tidalPlaylistsSection(force) {
     ${list.error ? `<p class="muted">Die Tidal-Playlists ließen sich nicht laden: ${esc(list.error)}</p>` : list.length ? `<div class="grid">${list.map(tile).join('')}</div>` : '<p class="muted">Keine Playlists bei Tidal.</p>'}</section>`;
 }
 
+// ---------------------------------------------------------------- Playlists ordnen und spiegeln (Jürgen 20.12.2026)
+// Ordner, eigene Reihenfolge, Favoriten und „Zuletzt gelöscht“ stehen nur in BulldogBeats (Spotify gibt
+// beides über seine Schnittstelle nicht heraus). Spiegel sind eigene Spotify-Playlists, die der Server
+// jeden Morgen aus einer Quelle füllt (Spotify-Charts über kworb.net oder die Playlist eines anderen Nutzers).
+
+let plOrg = null; // { folders, meta, trash, mirrors, server, countries }
+let plOrgLoading = null;
+let plPage = null; // zuletzt gezeigte Playlist-Seite (für schnelles Neuzeichnen nach dem Ziehen)
+async function loadOrg(force = false) {
+  if (!plOrgLoading || force) plOrgLoading = api.plOrg().then((d) => (plOrg = d)).catch((e) => { plOrgLoading = null; throw e; });
+  return plOrgLoading;
+}
+const PL_SORTS = { own: 'Eigene Reihenfolge', az: 'A–Z', spotify: 'Wie in Spotify', count: 'Titelzahl' };
+const PL_FILTERS = { alle: ['Alle', () => true], eigene: ['Eigene', (p) => p.mine], fremde: ['Fremde', (p) => !p.mine], spiegel: ['Spiegel', (p) => !!mirrorOf(p.id)] };
+const MODE_TEXT = { replace: 'ersetzt täglich', collect: 'sammelt neue Titel', once: 'einmal kopiert' };
+const plSort = () => (PL_SORTS[store.get('plSort', 'own')] ? store.get('plSort', 'own') : 'own');
+const mirrorOf = (pid) => plOrg?.mirrors.find((m) => m.playlist === pid);
+const metaOf = (pid) => plOrg?.meta[pid] || {};
+const folderById = (id) => (id == null ? null : plOrg?.folders.find((f) => f.id === id) || null);
+const childFolders = (parent) => (plOrg?.folders || []).filter((f) => (folderById(f.parent) ? f.parent : null) === parent);
+const plFolder = (pid) => (folderById(metaOf(pid).folder) ? metaOf(pid).folder : null);
+const isPinned = (pid) => !!metaOf(pid).pinned;
+
+function folderChain(id) {
+  const out = [];
+  for (let f = folderById(id); f && !out.includes(f); f = folderById(f.parent)) out.unshift(f);
+  return out;
+}
+
+function sortPl(xs, sort, list) {
+  const idx = new Map(list.map((p, i) => [p.id, i]));
+  const by = {
+    own: (a, b) => (metaOf(a.id).pos ?? 1e9) - (metaOf(b.id).pos ?? 1e9) || idx.get(a.id) - idx.get(b.id),
+    az: (a, b) => collator.compare(a.name, b.name),
+    spotify: (a, b) => idx.get(a.id) - idx.get(b.id),
+    count: (a, b) => b.count - a.count || collator.compare(a.name, b.name),
+  }[sort];
+  return xs.slice().sort(by);
+}
+/** Playlists eines Ordners (null = ohne Ordner), ohne die angehefteten Favoriten. */
+const playlistsIn = (list, folder, sort = plSort()) => sortPl(list.filter((p) => plFolder(p.id) === folder && !isPinned(p.id)), sort, list);
+const pinnedPl = (list) => sortPl(list.filter((p) => isPinned(p.id)), 'own', list);
+
+function fmtWhen(ts) {
+  if (!ts) return 'noch nie';
+  const d = new Date(ts * 1000), now = new Date();
+  const time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 86400000);
+  return days === 0 ? `heute ${time}` : days === 1 ? `gestern ${time}` : `${d.toLocaleDateString('de-DE')} ${time}`;
+}
+const fmtChartDay = (s) => (s ? s.split('-').reverse().join('.') : '');
+
+/** Fragt nach einem Namen. Ergebnis: der Name oder null. */
+function askName(title, value = '', placeholder = 'Name', button = 'Speichern') {
+  return new Promise((resolve) => {
+    let done = false;
+    const el = sheet(title, `<form class="stack" style="gap:12px" data-ask>
+      <input class="field" name="name" placeholder="${esc(placeholder)}" required autocomplete="off" value="${esc(value)}">
+      <button class="btn primary" style="align-self:flex-start">${esc(button)}</button></form>`, (back) => {
+      const f = back.querySelector('[data-ask]');
+      f.name.focus(); f.name.select();
+      f.onsubmit = (e) => { e.preventDefault(); const v = f.name.value.trim(); if (!v) return; done = true; closeSheet(); resolve(v); };
+    });
+    new MutationObserver((_, obs) => { if (!el.isConnected) { obs.disconnect(); if (!done) resolve(null); } }).observe(document.body, { childList: true });
+  });
+}
+
+/** Auswahlfenster mit Einträgen { label, sub, run, danger }. */
+function actionSheet(title, items) {
+  const list = items.filter(Boolean);
+  sheet(title, list.map((x, i) => `<button class="sheet-item${x.danger ? ' danger-item' : ''}${x.indent ? ' sub' : ''}" data-i="${i}"${x.style ? ` style="${x.style}"` : ''}><b>${esc(x.label)}</b>${x.sub ? `<span class="muted">${esc(x.sub)}</span>` : ''}</button>`).join(''), (el) => {
+    $$('[data-i]', el).forEach((b) => b.addEventListener('click', async () => { closeSheet(); try { await list[+b.dataset.i].run(); } catch (e) { toast('Das hat nicht geklappt: ' + e.message); } }));
+  });
+}
+
+async function afterPlChange({ playlists = false, org = false } = {}) {
+  if (playlists) { playlistCache = null; await loadPlaylists(true).catch(() => {}); }
+  if (org) await loadOrg(true).catch(() => {});
+  renderNavPlaylists();
+  if (current.view === 'playlists') redrawPlaylists();
+  else if (current.view === 'playlist') route();
+}
+
+// ---------------------------------------------------------------- Seitenleiste: Playlists aufklappbar
+
+let plOpen = new Set(store.get('plNavOpen', []));
+const plFoldIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+function foldToggle(open, label, onToggle) {
+  const t = document.createElement('span');
+  t.className = 'nav-fold'; t.setAttribute('role', 'button'); t.tabIndex = 0;
+  t.setAttribute('aria-expanded', String(open));
+  t.setAttribute('aria-label', `${open ? 'Einklappen' : 'Aufklappen'}: ${label}`);
+  t.title = open ? 'Einklappen' : 'Aufklappen';
+  t.innerHTML = plFoldIcon;
+  const go = (e) => { e.preventDefault(); e.stopPropagation(); onToggle(); };
+  t.addEventListener('click', go);
+  t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') go(e); });
+  return t;
+}
+
+function dropTarget(el, folder, { pin = false } = {}) {
+  el.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('text/bb-pl')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; el.classList.add('drop-into'); });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-into'));
+  el.addEventListener('drop', (e) => {
+    const id = e.dataTransfer.getData('text/bb-pl');
+    el.classList.remove('drop-into');
+    if (!id) return;
+    e.preventDefault(); e.stopPropagation();
+    if (pin) setPinned(id, true); else movePl(id, folder, null);
+  });
+}
+
+function renderNavPlaylists() {
+  const head = $('.nav-link[data-nav="playlists"]');
+  if (!head) return;
+  $$('.nav-link.pl').forEach((a) => a.remove());
+  head.querySelector('.nav-fold')?.remove();
+  const list = plList;
+  if (!spotify.isConnected() || !list || !plOrg || !list.length) { head.classList.remove('has-subs'); return; }
+  head.classList.add('has-subs');
+  const r = parseHash();
+  const activeId = r.view === 'playlist' ? r.arg : null;
+  const activeChain = activeId ? folderChain(plFolder(activeId)).map((f) => `f${f.id}`) : [];
+  if (activeId && !plFolder(activeId) && !isPinned(activeId) && plOrg.folders.length) activeChain.push('none');
+  const folded = navFolded.has('playlists') && !activeId;
+  head.append(foldToggle(!folded, 'Playlists', () => {
+    if (navFolded.has('playlists')) navFolded.delete('playlists'); else navFolded.add('playlists');
+    store.set('navFolded', [...navFolded]);
+    renderNavPlaylists();
+  }));
+  if (folded) return;
+  const toggleOpen = (key) => { if (plOpen.has(key)) plOpen.delete(key); else plOpen.add(key); store.set('plNavOpen', [...plOpen]); renderNavPlaylists(); };
+  let after = head;
+  const add = (cls, text, depth, href, nav) => {
+    const a = document.createElement('a');
+    a.className = `nav-link sub pl ${cls}`;
+    if (href) a.href = href;
+    if (nav) a.dataset.nav = nav;
+    a.style.paddingLeft = `${26 + depth * 14}px`;
+    a.textContent = text;
+    a.title = text;
+    after.after(a); after = a;
+    return a;
+  };
+  const addPl = (p, depth, pin) => add(`pl-item${pin ? ' pin' : ''}`, `${pin ? '★ ' : ''}${p.name}`, depth, `#/playlist/${encodeURIComponent(p.id)}`, `playlist:${p.id}`);
+  for (const p of pinnedPl(list)) addPl(p, 0, true);
+  const addFolder = (f, depth, guard = new Set()) => {
+    if (guard.has(f.id)) return;
+    guard.add(f.id);
+    const key = `f${f.id}`;
+    const open = plOpen.has(key) || activeChain.includes(key);
+    const a = add('pl-folder has-subs', f.name, depth, `#/playlists`, null);
+    a.prepend(Object.assign(document.createElement('span'), { className: 'pl-ficon', textContent: '▸', ariaHidden: 'true' }));
+    a.addEventListener('click', (e) => { e.preventDefault(); toggleOpen(key); });
+    a.append(foldToggle(open, f.name, () => toggleOpen(key)));
+    dropTarget(a, f.id);
+    if (!open) return;
+    for (const c of childFolders(f.id)) addFolder(c, depth + 1, guard);
+    for (const p of playlistsIn(list, f.id, 'own')) addPl(p, depth + 1);
+  };
+  for (const f of childFolders(null)) addFolder(f, 0);
+  const loose = playlistsIn(list, null, 'own');
+  if (!plOrg.folders.length) { for (const p of loose) addPl(p, 0); }
+  else if (loose.length) {
+    const open = plOpen.has('none') || activeChain.includes('none');
+    const a = add('pl-folder has-subs muted-folder', 'Ohne Ordner', 0, '#/playlists', null);
+    a.addEventListener('click', (e) => { e.preventDefault(); toggleOpen('none'); });
+    a.append(foldToggle(open, 'Ohne Ordner', () => toggleOpen('none')));
+    dropTarget(a, null);
+    if (open) for (const p of loose) addPl(p, 1);
+  }
+  $$('.nav-link.pl-item').forEach((a) => a.classList.toggle('active', a.dataset.nav === `playlist:${activeId}`));
+  if (activeId && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(activeId)}"]`)) head.classList.remove('active');
+}
+
+// ---------------------------------------------------------------- Seite „Playlists“
+
 async function viewPlaylists(r) {
   if (!spotify.isConnected()) {
     content.innerHTML = `<h1 class="page">Playlists</h1><p class="muted">Lädt …</p>`;
@@ -2305,20 +2485,446 @@ async function viewPlaylists(r) {
     if (current.key === r.key) content.innerHTML = `<div class="stack" style="gap:24px"><h1 class="page">Playlists</h1>${connectPrompt('Spotify-Playlists')}${td}</div>`;
     return;
   }
-  content.innerHTML = '<h1 class="page">Playlists</h1><p class="muted">Lädt …</p>';
-  const [list, tdSection] = await Promise.all([loadPlaylists(r.params.has('neu')), tidalPlaylistsSection(r.params.has('neu'))]);
+  if (!plPage?.list) content.innerHTML = '<h1 class="page">Playlists</h1><p class="muted">Lädt …</p>';
+  const [list, td] = await Promise.all([loadPlaylists(r.params.has('neu')), tidalPlaylistsSection(r.params.has('neu')), loadOrg(true).catch(() => null)]);
   if (current.key !== r.key) return;
-  const tile = (p) => `<a class="tile" href="#/playlist/${encodeURIComponent(p.id)}">${coverHtml({ id: 'pl:' + p.id, title: p.name, artist: p.owner || '', image: p.image }, 300)}
-    <span class="t1">${esc(p.name)}</span><span class="t2">${p.count} Titel${p.mine ? '' : ' · ' + esc(p.owner || '')}</span></a>`;
-  content.innerHTML = `<div class="stack" style="gap:24px">
+  plPage = { list, td, key: r.key };
+  drawPlaylists();
+  renderNavPlaylists();
+  if (r.params.has('spiegel')) { history.replaceState(null, '', '#/playlists'); current.key = '/playlists'; plPage.key = current.key; mirrorDialog(); }
+  if (plOrg?.mirrors.some((m) => m.running)) watchMirrors();
+}
+
+function redrawPlaylists() {
+  if (!plPage || current.view !== 'playlists') return;
+  plPage.list = plList || plPage.list;
+  const top = content.scrollTop;
+  drawPlaylists();
+  content.scrollTop = top;
+}
+
+function plTile(p, drag) {
+  const m = mirrorOf(p.id);
+  const badge = m ? `<span class="badge mirror" title="${esc(m.label || '')}">↻ Spiegel${m.running ? ' · läuft' : m.last_error ? ' · Fehler' : m.active ? '' : ' · pausiert'}</span>`
+    : !p.mine ? `<span class="badge foreign" title="Gehört ${esc(p.owner || 'jemand anderem')}">${esc(p.owner || 'fremd')}</span>` : '';
+  return `<div class="tile pl-tile" data-pl="${esc(p.id)}"${drag ? ' draggable="true"' : ''}>
+    <a class="pl-link" href="#/playlist/${encodeURIComponent(p.id)}" draggable="false">${coverHtml({ id: 'pl:' + p.id, title: p.name, artist: p.owner || '', image: p.image }, 300)}
+    <span class="t1">${isPinned(p.id) ? '★ ' : ''}${esc(p.name)}</span><span class="t2">${nf.format(p.count)} Titel${m?.last_ok ? ` · ${esc(fmtWhen(m.last_ok))}` : ''}</span></a>
+    ${badge ? `<div class="badges">${badge}</div>` : ''}
+    <button class="pl-more" data-plmenu="${esc(p.id)}" aria-label="Mehr zu ${esc(p.name)}" title="Ordner, Favorit, Löschen …">⋯</button></div>`;
+}
+
+function drawPlaylists() {
+  const { list, td } = plPage;
+  const sort = plSort();
+  const filter = PL_FILTERS[store.get('plFilter', 'alle')] ? store.get('plFilter', 'alle') : 'alle';
+  const ok = PL_FILTERS[filter][1];
+  const drag = sort === 'own' && !mobile();
+  const pageFolded = new Set(store.get('plPageFolded', []));
+  const grid = (xs) => (xs.length ? `<div class="grid pl-grid">${xs.map((p) => plTile(p, drag)).join('')}</div>` : '');
+  const countIn = (fid) => playlistsIn(list, fid).filter(ok).length + childFolders(fid).reduce((s, c) => s + countIn(c.id), 0);
+  const section = (key, title, depth, folder, body, n, extra = '') => {
+    const open = !pageFolded.has(key);
+    const H = depth ? 'h3' : 'h2';
+    return `<section class="pl-section depth-${Math.min(depth, 3)}" data-sec="${key}" data-folder="${folder ?? ''}">
+      <div class="pl-head" data-drop="${folder ?? ''}">
+        <button class="pl-fold" data-fold="${key}" aria-expanded="${open}" aria-label="${open ? 'Einklappen' : 'Aufklappen'}: ${esc(title)}">${plFoldIcon}</button>
+        <${H} class="${depth ? 'pl-sub' : 'section'}">${esc(title)}</${H}><span class="muted pl-count">${n === 1 ? '1 Playlist' : `${nf.format(n)} Playlists`}</span>${extra}
+      </div>
+      ${open ? `<div class="pl-body">${body || `<p class="muted pl-empty" data-drop="${folder ?? ''}">Leer. ${drag ? 'Playlists hierher ziehen oder' : 'Playlists'} über ⋯ hierher verschieben.</p>`}</div>` : ''}
+    </section>`;
+  };
+  const folderSection = (f, depth, guard = new Set()) => {
+    if (guard.has(f.id)) return '';
+    guard.add(f.id);
+    const own = playlistsIn(list, f.id, sort).filter(ok);
+    const subs = childFolders(f.id).map((c) => folderSection(c, depth + 1, guard)).filter(Boolean).join('');
+    if (filter !== 'alle' && !own.length && !subs) return '';
+    return section(`f${f.id}`, f.name, depth, f.id, grid(own) + subs, countIn(f.id),
+      `<button class="icon-btn pl-fmenu" data-fmenu="${f.id}" aria-label="Ordner ${esc(f.name)}: mehr" title="Umbenennen, Unterordner, Löschen …">⋯</button>`);
+  };
+  const pins = pinnedPl(list).filter(ok);
+  const loose = playlistsIn(list, null, sort).filter(ok);
+  const folders = childFolders(null).map((f) => folderSection(f, 0)).join('');
+  const srv = plOrg?.server;
+  const srvWarn = plOrg?.mirrors.length && srv && (!srv.connected || srv.error)
+    ? `<div class="box warn-box"><h3>Spiegel stehen still</h3><span>${esc(srv.error || 'Der Server ist nicht mit Spotify verbunden.')} Ohne diese Verbindung kann er die Spiegel morgens nicht auffrischen.</span>
+      <button class="btn" data-srv-login style="align-self:flex-start">Server mit Spotify verbinden</button></div>` : '';
+  const trash = plOrg?.trash || [];
+  content.innerHTML = `<div class="stack" style="gap:22px">
     <div class="row" style="gap:18px;justify-content:space-between"><h1 class="page">Playlists</h1>
-      <div class="row"><button class="btn" data-act="reload">Neu laden</button><a class="btn" href="#/import">Gespeicherte übernehmen</a><button class="btn primary" data-act="new">Neue Playlist</button></div></div>
-    <span class="muted">Deine Spotify-Playlists. Was du hier anlegst, landet auch bei Spotify.</span>
-    ${list.length ? `<div class="grid">${list.map(tile).join('')}</div>` : '<p class="muted">Noch keine Playlists.</p>'}
-    ${tdSection}
+      <div class="row"><button class="btn" data-act="reload" title="Playlists neu von Spotify laden">Neu laden</button><button class="btn" data-act="folder">Neuer Ordner</button>
+        <button class="btn" data-act="mirror">↻ Playlist spiegeln</button><a class="btn" href="#/import">Gespeicherte übernehmen</a><button class="btn primary" data-act="new">Neue Playlist</button></div></div>
+    <div class="row" style="gap:18px">
+      <div class="seg" role="group" aria-label="Sortieren">${Object.entries(PL_SORTS).map(([k, l]) => `<button data-plsort="${k}" aria-pressed="${sort === k}">${l}</button>`).join('')}</div>
+      <div class="chips"><span class="label">Zeigen:</span>${Object.entries(PL_FILTERS).map(([k, [l]]) => `<button class="chip" data-plfilter="${k}" aria-pressed="${filter === k}">${l}</button>`).join('')}</div>
+    </div>
+    <span class="muted">${drag ? 'Zum Umsortieren Playlists ziehen, auch auf Ordner in der Seitenleiste. ' : ''}Ordner und Reihenfolge gelten nur in BulldogBeats. Neue Playlists landen auch bei Spotify.</span>
+    ${srvWarn}
+    ${pins.length ? section('pins', 'Favoriten', 0, null, grid(pins), pins.length).replace('data-drop=""', 'data-drop-pin') : ''}
+    ${folders}
+    ${loose.length || !plOrg?.folders.length ? (plOrg?.folders.length ? section('none', 'Ohne Ordner', 0, null, grid(loose), loose.length) : grid(loose) || '<p class="muted">Noch keine Playlists.</p>') : ''}
+    ${td}
+    ${trash.length ? `<details class="pl-trash"><summary><h2 class="section">Zuletzt gelöscht</h2><span class="muted pl-count">${trash.length} · 90 Tage wiederherstellbar</span></summary>
+      <div class="pl-trash-list">${trash.map((t) => `<div class="pl-trash-row"><span class="tt"><b>${esc(t.name || 'Playlist')}</b><span class="muted">${[t.owner, t.count ? `${nf.format(t.count)} Titel` : '', `gelöscht ${fmtWhen(t.deleted)}`].filter(Boolean).map(esc).join(' · ')}</span></span>
+        <button class="btn" data-restore="${esc(t.playlist)}">Wiederherstellen</button><button class="btn quiet" data-forget="${esc(t.playlist)}" title="Aus dieser Liste entfernen">Vergessen</button></div>`).join('')}</div></details>` : ''}
   </div>`;
-  content.querySelector('[data-act=reload]').onclick = async () => { await Promise.all([loadPlaylists(true), tidal.isConnected() && tidalPlaylistsSection(true)]); route(); };
-  content.querySelector('[data-act=new]').onclick = () => newPlaylistDialog();
+  bindPlaylistsPage(list);
+}
+
+function bindPlaylistsPage(list) {
+  const q = (s) => content.querySelector(s);
+  q('[data-act=reload]').onclick = async () => { await Promise.all([loadPlaylists(true), tidal.isConnected() && tidalPlaylistsSection(true)]); route(); };
+  q('[data-act=new]').onclick = () => newPlaylistDialog();
+  q('[data-act=folder]').onclick = () => newFolderDialog(null);
+  q('[data-act=mirror]').onclick = () => mirrorDialog();
+  q('[data-srv-login]')?.addEventListener('click', () => spotify.serverLogin('#/playlists').catch((e) => toast(e.message)));
+  $$('[data-plsort]', content).forEach((b) => b.addEventListener('click', () => { store.set('plSort', b.dataset.plsort); redrawPlaylists(); }));
+  $$('[data-plfilter]', content).forEach((b) => b.addEventListener('click', () => { store.set('plFilter', b.dataset.plfilter); redrawPlaylists(); }));
+  $$('[data-fold]', content).forEach((b) => b.addEventListener('click', () => {
+    const s = new Set(store.get('plPageFolded', []));
+    if (s.has(b.dataset.fold)) s.delete(b.dataset.fold); else s.add(b.dataset.fold);
+    store.set('plPageFolded', [...s]);
+    redrawPlaylists();
+  }));
+  const byId = new Map(list.map((p) => [p.id, p]));
+  $$('[data-plmenu]', content).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); const p = byId.get(b.dataset.plmenu); if (p) plMenu(p); }));
+  $$('[data-fmenu]', content).forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); const f = folderById(+b.dataset.fmenu); if (f) folderMenu(f); }));
+  $$('[data-restore]', content).forEach((b) => b.addEventListener('click', () => restorePl(b.dataset.restore)));
+  $$('[data-forget]', content).forEach((b) => b.addEventListener('click', async () => { await api.plTrashDel(b.dataset.forget, false); afterPlChange({ org: true }); }));
+  // Ziehen: auf eine Playlist = davor einsortieren, auf eine Überschrift = ans Ende dieses Ordners
+  $$('.pl-tile[draggable]', content).forEach((t) => {
+    t.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/bb-pl', t.dataset.pl); e.dataTransfer.effectAllowed = 'move'; t.classList.add('dragging'); document.body.classList.add('pl-dragging'); });
+    t.addEventListener('dragend', () => { t.classList.remove('dragging'); document.body.classList.remove('pl-dragging'); $$('.drop-before,.drop-into').forEach((x) => x.classList.remove('drop-before', 'drop-into')); });
+    t.addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('text/bb-pl')) return; e.preventDefault(); t.classList.add('drop-before'); });
+    t.addEventListener('dragleave', () => t.classList.remove('drop-before'));
+    t.addEventListener('drop', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      t.classList.remove('drop-before');
+      const id = e.dataTransfer.getData('text/bb-pl');
+      if (!id || id === t.dataset.pl) return;
+      if (isPinned(t.dataset.pl)) { setPinned(id, true, t.dataset.pl); return; }
+      movePl(id, plFolder(t.dataset.pl), t.dataset.pl);
+    });
+  });
+  $$('[data-drop]', content).forEach((h) => dropTarget(h, h.dataset.drop === '' ? null : +h.dataset.drop));
+  $$('[data-drop-pin]', content).forEach((h) => dropTarget(h, null, { pin: true }));
+}
+
+/** Playlist in einen Ordner (null = ohne Ordner) legen, vor beforeId oder ans Ende. */
+async function movePl(id, folder, beforeId) {
+  const list = plList || plPage?.list || [];
+  const wasPinned = isPinned(id);
+  const ids = playlistsIn(list, folder, 'own').map((p) => p.id).filter((x) => x !== id);
+  const at = beforeId ? ids.indexOf(beforeId) : -1;
+  if (at >= 0) ids.splice(at, 0, id); else ids.push(id);
+  ids.forEach((x, i) => { plOrg.meta[x] = { ...metaOf(x), folder, pos: i }; });
+  plOrg.meta[id].pinned = false;
+  if (plSort() !== 'own' && beforeId) store.set('plSort', 'own');
+  renderNavPlaylists(); redrawPlaylists();
+  try {
+    await api.plOrder(folder, ids);
+    if (wasPinned) await api.plMeta(id, { pinned: false });
+    const f = folderById(folder);
+    if (!beforeId) toast(`„${list.find((p) => p.id === id)?.name || 'Playlist'}“ liegt jetzt ${f ? `im Ordner „${f.name}“` : 'ohne Ordner'}.`, 3500);
+  } catch (e) { toast('Verschieben hat nicht geklappt: ' + e.message); await afterPlChange({ org: true }); }
+}
+
+async function setPinned(id, on, beforeId) {
+  const list = plList || plPage?.list || [];
+  plOrg.meta[id] = { ...metaOf(id), pinned: on };
+  let ids = null;
+  if (on) {
+    ids = pinnedPl(list).map((p) => p.id).filter((x) => x !== id);
+    const at = beforeId ? ids.indexOf(beforeId) : -1;
+    if (at >= 0) ids.splice(at, 0, id); else ids.push(id);
+    ids.forEach((x, i) => { plOrg.meta[x] = { ...metaOf(x), pos: i }; });
+  }
+  renderNavPlaylists(); redrawPlaylists();
+  try {
+    await api.plMeta(id, { pinned: on });
+    if (ids) for (const [i, x] of ids.entries()) await api.plMeta(x, { pos: i });
+  } catch (e) { toast('Das hat nicht geklappt: ' + e.message); await afterPlChange({ org: true }); }
+}
+
+/** Eine Stelle nach vorn (-1) oder hinten (+1) in der eigenen Reihenfolge. */
+async function nudgePl(p, dir) {
+  const list = plList || [];
+  const pin = isPinned(p.id);
+  const ids = (pin ? pinnedPl(list) : playlistsIn(list, plFolder(p.id), 'own')).map((x) => x.id);
+  const i = ids.indexOf(p.id), j = i + dir;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  ids.forEach((x, k) => { plOrg.meta[x] = { ...metaOf(x), pos: k }; });
+  store.set('plSort', 'own');
+  renderNavPlaylists(); redrawPlaylists();
+  if (pin) for (const [k, x] of ids.entries()) await api.plMeta(x, { pos: k });
+  else await api.plOrder(plFolder(p.id), ids);
+}
+
+function folderChoices(exclude) {
+  const out = [];
+  const walk = (parent, depth) => {
+    for (const f of childFolders(parent)) {
+      if (exclude != null && (f.id === exclude)) continue;
+      out.push({ f, depth });
+      walk(f.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
+}
+
+function moveDialog(p) {
+  const cur = plFolder(p.id);
+  actionSheet(`„${p.name}“ verschieben`, [
+    { label: `${cur == null ? '✓ ' : ''}Ohne Ordner`, run: () => movePl(p.id, null, null) },
+    ...folderChoices().map(({ f, depth }) => ({ label: `${cur === f.id ? '✓ ' : ''}${f.name}`, style: `padding-left:${10 + depth * 18}px`, run: () => movePl(p.id, f.id, null) })),
+    { label: 'Neuer Ordner …', sub: 'Ordner anlegen und die Playlist hineinlegen', run: async () => { const f = await newFolderDialog(null); if (f) movePl(p.id, f, null); } },
+  ]);
+}
+
+async function newFolderDialog(parent) {
+  const name = await askName(parent ? `Unterordner in „${folderById(parent)?.name}“` : 'Neuer Ordner', '', 'Name des Ordners, z. B. Charts', 'Anlegen');
+  if (!name) return null;
+  try {
+    const d = await api.plFolderAdd(name, parent);
+    plOrg.folders = d.folders;
+    plOpen.add(`f${d.id}`); store.set('plNavOpen', [...plOpen]);
+    renderNavPlaylists(); redrawPlaylists();
+    toast(`Ordner „${name}“ angelegt.`, 3000);
+    return d.id;
+  } catch (e) { toast('Ordner anlegen: ' + e.message); return null; }
+}
+
+function folderMenu(f) {
+  const sib = childFolders(f.parent ?? null);
+  const i = sib.findIndex((x) => x.id === f.id);
+  const reorder = async (dir) => {
+    const ids = sib.map((x) => x.id);
+    [ids[i], ids[i + dir]] = [ids[i + dir], ids[i]];
+    plOrg.folders = (await api.plFolderOrder(f.parent ?? null, ids)).folders;
+    renderNavPlaylists(); redrawPlaylists();
+  };
+  const desc = new Set();
+  const walk = (id) => childFolders(id).forEach((c) => { desc.add(c.id); walk(c.id); });
+  walk(f.id);
+  actionSheet(`Ordner „${f.name}“`, [
+    { label: 'Umbenennen …', run: async () => { const n = await askName('Ordner umbenennen', f.name); if (n) { plOrg.folders = (await api.plFolderPut(f.id, { name: n })).folders; renderNavPlaylists(); redrawPlaylists(); } } },
+    { label: 'Unterordner anlegen …', run: () => newFolderDialog(f.id) },
+    i > 0 && { label: 'Nach oben', run: () => reorder(-1) },
+    i < sib.length - 1 && { label: 'Nach unten', run: () => reorder(1) },
+    { label: 'In anderen Ordner legen …', run: () => actionSheet(`„${f.name}“ verschieben nach`, [
+      { label: `${f.parent == null ? '✓ ' : ''}Oberste Ebene`, run: async () => { plOrg.folders = (await api.plFolderPut(f.id, { parent: null })).folders; renderNavPlaylists(); redrawPlaylists(); } },
+      ...folderChoices(f.id).filter(({ f: x }) => !desc.has(x.id)).map(({ f: x, depth }) => ({ label: `${f.parent === x.id ? '✓ ' : ''}${x.name}`, style: `padding-left:${10 + depth * 18}px`,
+        run: async () => { plOrg.folders = (await api.plFolderPut(f.id, { parent: x.id })).folders; renderNavPlaylists(); redrawPlaylists(); } })),
+    ]) },
+    { label: 'Ordner löschen …', sub: 'Die Playlists darin bleiben erhalten', danger: true, run: () => {
+      sheet('Ordner löschen', `<p style="margin:0 0 12px;line-height:1.5">Ordner „${esc(f.name)}“ löschen? Die Playlists und Unterordner darin rücken eine Ebene nach oben, gelöscht wird keine Playlist.</p>
+        <button class="sheet-item danger-item" data-yes><b>Ordner löschen</b></button><button class="sheet-item" data-close-sheet><b>Abbrechen</b></button>`, (el) => {
+        el.querySelector('[data-yes]').onclick = async () => { closeSheet(); await api.plFolderDel(f.id); await afterPlChange({ org: true }); toast(`Ordner „${f.name}“ gelöscht.`, 3000); };
+      });
+    } },
+  ]);
+}
+
+function plMenu(p) {
+  const m = mirrorOf(p.id);
+  const own = plSort() === 'own';
+  actionSheet(p.name, [
+    { label: isPinned(p.id) ? 'Favorit lösen' : '★ Als Favorit oben anheften', run: () => setPinned(p.id, !isPinned(p.id)) },
+    { label: 'In Ordner verschieben …', sub: (folderChain(plFolder(p.id)).map((f) => f.name).join(' › ') || 'Ohne Ordner'), run: () => moveDialog(p) },
+    own && { label: 'Eine Stelle nach vorn', run: () => nudgePl(p, -1) },
+    own && { label: 'Eine Stelle nach hinten', run: () => nudgePl(p, 1) },
+    p.mine && { label: 'Umbenennen …', sub: 'Gilt auch in Spotify', run: () => renamePl(p) },
+    m && { label: 'Spiegel jetzt auffrischen', sub: m.label, run: () => runMirror(m) },
+    m && { label: 'Spiegel-Einstellungen …', run: () => mirrorSettings(m, p) },
+    { label: p.mine ? 'Löschen …' : 'Nicht mehr folgen …', sub: 'Auch in Spotify, 90 Tage wiederherstellbar', danger: true, run: () => deletePl(p) },
+  ]);
+}
+
+async function renamePl(p) {
+  const name = await askName('Playlist umbenennen', p.name);
+  if (!name || name === p.name) return;
+  await spotify.renamePlaylist(p.id, name);
+  toast(`Umbenannt in „${name}“.`, 3000);
+  await afterPlChange({ playlists: true });
+}
+
+function deletePl(p) {
+  const m = mirrorOf(p.id);
+  sheet(p.mine ? 'Playlist löschen' : 'Nicht mehr folgen', `<p style="margin:0 0 12px;line-height:1.5">„${esc(p.name)}“ ${p.mine ? 'löschen' : 'aus deiner Bibliothek entfernen'}?
+    Das gilt auch in der Spotify-App.${m ? ' Der Spiegel wird angehalten.' : ''} Unter „Zuletzt gelöscht“ kannst du sie 90 Tage lang zurückholen.</p>
+    <button class="sheet-item danger-item" data-yes><b>${p.mine ? 'Löschen' : 'Nicht mehr folgen'}</b></button><button class="sheet-item" data-close-sheet><b>Abbrechen</b></button>`, (el) => {
+    el.querySelector('[data-yes]').onclick = async () => {
+      closeSheet();
+      try {
+        await spotify.deletePlaylist(p.id);
+        await api.plTrash(p.id, { name: p.name, image: p.image || '', owner: p.owner || '', count: p.count || p.tracks?.length || 0, mine: !!p.mine });
+      } catch (e) { toast('Löschen hat nicht geklappt: ' + e.message); return; }
+      toast(`„${p.name}“ ist gelöscht. Zurückholen geht unter Playlists → Zuletzt gelöscht.`);
+      if (current.view === 'playlist') location.hash = '#/playlists';
+      await afterPlChange({ playlists: true, org: true });
+    };
+  });
+}
+
+async function restorePl(id) {
+  const t = plOrg?.trash.find((x) => x.playlist === id);
+  try {
+    await spotify.restorePlaylist(id);
+    await api.plTrashDel(id, true);
+  } catch (e) { toast('Wiederherstellen hat nicht geklappt: ' + e.message); return; }
+  toast(`„${t?.name || 'Playlist'}“ ist wieder da.`, 3500);
+  await afterPlChange({ playlists: true, org: true });
+}
+
+// ---------------------------------------------------------------- Spiegel
+
+let mirrorWatch = null;
+/** Solange ein Spiegel läuft, alle paar Sekunden nachsehen und danach die Ansicht auffrischen. */
+function watchMirrors(tries = 0) {
+  clearTimeout(mirrorWatch);
+  mirrorWatch = setTimeout(async () => {
+    const before = new Set((plOrg?.mirrors || []).filter((m) => m.running).map((m) => m.id));
+    await loadOrg(true).catch(() => {});
+    const still = (plOrg?.mirrors || []).filter((m) => m.running);
+    const finished = (plOrg?.mirrors || []).filter((m) => before.has(m.id) && !m.running);
+    for (const m of finished) toast(m.last_error ? `Spiegel „${m.name}“: ${m.last_error}` : `Spiegel „${m.name}“ ist aufgefrischt (${nf.format(m.last_count || 0)} Titel).`);
+    if (finished.length) await afterPlChange({ playlists: true });
+    if (still.length && tries < 60) watchMirrors(tries + 1);
+  }, 4000);
+}
+
+async function runMirror(m) {
+  await api.mirrorRun(m.id);
+  m.running = true;
+  toast(`„${m.name}“ wird aufgefrischt …`, 3000);
+  watchMirrors();
+}
+
+function serverConnectBox() {
+  const s = plOrg?.server;
+  if (s?.connected && !s.error) return '';
+  return `<div class="box warn-box"><h3>Einmalig: Server mit Spotify verbinden</h3>
+    <span>Damit der Server die Spiegel jeden Morgen um 6 Uhr auffrischt, auch wenn kein Browser offen ist, braucht er eine eigene Spotify-Anmeldung. Danach kommst du hierher zurück.</span>
+    <button class="btn primary" data-srv-login style="align-self:flex-start">Server mit Spotify verbinden</button></div>`;
+}
+
+async function mirrorDialog(prefill = '') {
+  await loadOrg(true).catch(() => null);
+  if (!plOrg) { toast('Der Server antwortet nicht.'); return; }
+  const countries = plOrg.countries || [['de', 'Deutschland'], ['us', 'USA']];
+  const charts = plOrg.folders.find((f) => /chart/i.test(f.name));
+  const srvOk = plOrg.server?.connected && !plOrg.server?.error;
+  const html = `${serverConnectBox()}
+    <form class="stack mirror-form" style="gap:10px" data-mirror${srvOk ? '' : ' inert style="opacity:.45"'}>
+    <span class="muted step">1. Woher soll die Playlist kommen?</span>
+    <div class="seg mirror-src"><button type="button" data-src="kworb" aria-pressed="true">Spotify-Charts</button><button type="button" data-src="spotify" aria-pressed="false">Spotify-Link</button></div>
+    <div data-pane="kworb" class="stack" style="gap:8px">
+      <div class="row"><select class="field" name="country" style="flex:1;min-width:160px">${countries.map(([c, n]) => `<option value="${c}">${esc(n)}</option>`).join('')}</select>
+        <div class="seg" data-group="size">${[10, 50, 100, 200].map((n) => `<button type="button" data-v="${n}" aria-pressed="${n === 50}">Top ${n}</button>`).join('')}</div></div>
+      <div class="seg" data-group="per"><button type="button" data-v="daily" aria-pressed="true">Täglich</button><button type="button" data-v="weekly" aria-pressed="false">Wöchentlich</button></div>
+      <span class="muted small">Quelle: die offiziellen Spotify-Charts, abgeschrieben von der Fan-Seite kworb.net. Spotify selbst gibt seine Chart-Playlists an fremde Apps nicht heraus.</span>
+    </div>
+    <div data-pane="spotify" class="stack" style="gap:8px" hidden>
+      <input class="field" name="link" placeholder="Spotify-Link der Playlist, z. B. https://open.spotify.com/playlist/…" autocomplete="off">
+      <span class="muted small">Für Playlists anderer Nutzer, z. B. von Radiosendern. In der Spotify-App: ⋯ → Teilen → Link kopieren. Playlists, die Spotify selbst gehört („Hot Hits Deutschland“ …), gibt Spotify nicht heraus: dort in der Spotify-App alle Titel markieren (⌘A) und in eine eigene Playlist kopieren.</span>
+    </div>
+    <span class="muted step">2. Wie auffrischen?</span>
+    <div class="stack" style="gap:0" data-group="mode">
+      <button type="button" class="sheet-item" data-v="replace" aria-pressed="true"><b>Ersetzen</b><span class="muted">Jeden Morgen genau der aktuelle Stand</span></button>
+      <button type="button" class="sheet-item" data-v="collect" aria-pressed="false"><b>Sammeln</b><span class="muted">Neue Titel kommen dazu, alte bleiben (z. B. „Alle Hits 2027“)</span></button>
+      <button type="button" class="sheet-item" data-v="once" aria-pressed="false"><b>Einmal kopieren</b><span class="muted">Schnappschuss von heute, danach eine normale eigene Playlist</span></button>
+    </div>
+    <span class="muted step">3. Name und Ordner</span>
+    <div class="row"><input class="field" name="name" placeholder="Name (leer = automatisch, z. B. Top 50 Deutschland)" autocomplete="off" style="flex:2;min-width:200px">
+      <select class="field" name="folder" style="flex:1;min-width:140px"><option value="">Ohne Ordner</option>${folderChoices().map(({ f, depth }) => `<option value="${f.id}"${charts?.id === f.id ? ' selected' : ''}>${'  '.repeat(depth)}${esc(f.name)}</option>`).join('')}${charts ? '' : '<option value="new:Charts">Neuer Ordner „Charts“</option>'}</select></div>
+    <span class="muted small">Der Spiegel wird als private Playlist auch in Spotify angelegt, damit du ihn am iPhone und in der Spotify-App hast.</span>
+    <button class="btn primary" style="align-self:flex-end">Spiegel anlegen</button></form>`;
+  sheet('Playlist spiegeln', html, (el) => {
+    el.querySelector('.sheet').classList.add('wide');
+    el.querySelector('[data-srv-login]')?.addEventListener('click', () => spotify.serverLogin('#/playlists?spiegel').catch((e) => toast(e.message)));
+    const f = el.querySelector('[data-mirror]');
+    let src = 'kworb';
+    const pick = (group, btn) => $$(`[data-group="${group}"] [data-v]`, f).forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    const val = (group) => $(`[data-group="${group}"] [aria-pressed="true"]`, f)?.dataset.v;
+    $$('[data-group] [data-v]', f).forEach((b) => b.addEventListener('click', () => pick(b.closest('[data-group]').dataset.group, b)));
+    $$('[data-src]', f).forEach((b) => b.addEventListener('click', () => {
+      src = b.dataset.src;
+      $$('[data-src]', f).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      $$('[data-pane]', f).forEach((p) => { p.hidden = p.dataset.pane !== src; });
+      if (src === 'spotify') f.link.focus();
+    }));
+    if (prefill) { f.querySelector('[data-src="spotify"]').click(); f.link.value = prefill; }
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = f.querySelector('.btn.primary');
+      let folder = f.folder.value;
+      const body = { source: src, mode: val('mode'), name: f.name.value.trim() };
+      if (src === 'kworb') Object.assign(body, { ref: `${f.country.value}_${val('per')}`, size: +val('size') });
+      else {
+        if (!/[0-9A-Za-z]{22}/.test(f.link.value)) { toast('Bitte den Spotify-Link der Playlist einfügen.'); f.link.focus(); return; }
+        body.ref = f.link.value.trim();
+      }
+      btn.disabled = true; btn.textContent = 'Wird angelegt …';
+      try {
+        if (folder.startsWith('new:')) { const d = await api.plFolderAdd(folder.slice(4), null); plOrg.folders = d.folders; folder = d.id; }
+        body.folder = folder ? +folder : null;
+        const d = await api.mirrorAdd(body);
+        closeSheet();
+        toast(`Spiegel „${d.mirror.name}“ angelegt. Er wird gerade gefüllt …`);
+        if (body.folder) { plOpen.add(`f${body.folder}`); store.set('plNavOpen', [...plOpen]); }
+        await afterPlChange({ playlists: true, org: true });
+        watchMirrors();
+      } catch (err) {
+        btn.disabled = false; btn.textContent = 'Spiegel anlegen';
+        toast('Spiegel anlegen: ' + err.message);
+      }
+    };
+  });
+}
+
+function mirrorSettings(m, p) {
+  const html = `<div class="stack" style="gap:10px">
+    <span class="muted">${esc(m.label || '')}</span>
+    <span class="muted small">Zuletzt aufgefrischt: ${esc(fmtWhen(m.last_ok))}${m.chart_day ? ` · Chart-Stand ${esc(fmtChartDay(m.chart_day))}` : ''}${m.last_change ? ` · zuletzt geändert ${esc(fmtWhen(m.last_change))}` : ''}</span>
+    ${m.last_error ? `<div class="box warn-box"><span>${esc(m.last_error)}</span></div>` : ''}
+    <div class="stack" style="gap:0" data-group="mode">${Object.entries({ replace: ['Ersetzen', 'Jeden Morgen genau der aktuelle Stand'], collect: ['Sammeln', 'Neue Titel kommen dazu, alte bleiben'], once: ['Einmal kopieren', 'Nicht mehr auffrischen'] })
+      .map(([k, [l, s]]) => `<button type="button" class="sheet-item" data-v="${k}" aria-pressed="${m.mode === k}"><b>${l}</b><span class="muted">${s}</span></button>`).join('')}</div>
+    ${m.source === 'kworb' ? `<div class="seg" data-group="size">${[10, 50, 100, 200].map((n) => `<button type="button" data-v="${n}" aria-pressed="${m.size === n}">Top ${n}</button>`).join('')}</div>` : ''}
+    <div class="row" style="gap:8px;margin-top:6px">
+      <button class="btn primary" data-run>Jetzt auffrischen</button>
+      <button class="btn" data-pause>${m.active ? 'Anhalten' : 'Wieder jeden Morgen auffrischen'}</button>
+      <button class="btn danger" data-end title="Die Playlist bleibt mit dem letzten Stand erhalten">Spiegel beenden</button>
+    </div></div>`;
+  sheet(`Spiegel „${p?.name || m.name}“`, html, (el) => {
+    const save = async (body) => { Object.assign(m, await api.mirrorPut(m.id, body)); };
+    $$('[data-group] [data-v]', el).forEach((b) => b.addEventListener('click', async () => {
+      const g = b.closest('[data-group]');
+      $$('[data-v]', g).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      try { await save(g.dataset.group === 'mode' ? { mode: b.dataset.v, active: b.dataset.v !== 'once' } : { size: +b.dataset.v }); toast('Gespeichert. Gilt ab dem nächsten Auffrischen.', 3000); }
+      catch (e) { toast(e.message); }
+    }));
+    el.querySelector('[data-run]').onclick = () => { closeSheet(); runMirror(m).catch((e) => toast(e.message)); };
+    el.querySelector('[data-pause]').onclick = async () => { closeSheet(); await save({ active: !m.active }); toast(m.active ? 'Der Spiegel wird wieder jeden Morgen aufgefrischt.' : 'Spiegel angehalten.', 3500); afterPlChange({ org: true }); };
+    el.querySelector('[data-end]').onclick = async () => {
+      closeSheet();
+      await api.mirrorDel(m.id);
+      toast(`Spiegel beendet. „${m.name}“ bleibt als normale Playlist.`, 4000);
+      afterPlChange({ org: true });
+    };
+  });
+}
+
+/** Kasten auf der Seite einer Spiegel-Playlist. */
+function mirrorBox(m) {
+  if (!m) return '';
+  const state = m.running ? 'wird gerade aufgefrischt …' : !m.active ? (m.mode === 'once' ? 'einmal kopiert' : 'angehalten') : MODE_TEXT[m.mode];
+  return `<div class="box mirror-box"><h3>↻ Spiegel: ${esc(m.label || m.name)}</h3>
+    <span class="muted">${[state, `zuletzt aufgefrischt ${fmtWhen(m.last_ok)}`, m.chart_day ? `Chart-Stand ${fmtChartDay(m.chart_day)}` : ''].filter(Boolean).map(esc).join(' · ')}</span>
+    ${m.last_error ? `<span class="mirror-err">${esc(m.last_error)}</span>` : ''}
+    <div class="row" style="gap:8px"><button class="btn" data-mrun${m.running ? ' disabled' : ''}>Jetzt auffrischen</button><button class="btn" data-mset>Einstellungen</button></div></div>`;
 }
 
 function newPlaylistDialog(uris = [], label = '') {
@@ -2336,8 +2942,7 @@ function newPlaylistDialog(uris = [], label = '') {
         if (uris.length) await spotify.addToPlaylist(p.id, uris);
         closeSheet();
         toast(uris.length ? `Playlist „${name}“ angelegt, ${uris.length} Titel hinzugefügt.` : `Playlist „${name}“ angelegt.`);
-        await loadPlaylists(true);
-        if (current.view === 'playlists') route();
+        await afterPlChange({ playlists: true });
       } catch (err) { toast('Playlist anlegen: ' + err.message); }
     };
   });
@@ -2502,8 +3107,9 @@ async function viewPlaylist(r) {
     if (current.key === r.key) await lockedPlaylist(r.arg);
     return;
   }
-  const entries = p.mine ? (await api.plLocal(p.id).catch(() => ({ entries: [] }))).entries : [];
+  const [entries] = await Promise.all([p.mine ? api.plLocal(p.id).then((d) => d.entries).catch(() => []) : [], loadOrg().catch(() => null)]);
   if (current.key !== r.key) return;
+  const mirror = mirrorOf(p.id);
   const tracks = mergeLocal(p.tracks, entries);
   const missing = entries.filter((e) => e.missing).length;
   const ownCount = tracks.filter((t) => t._entry).length;
@@ -2522,7 +3128,9 @@ async function viewPlaylist(r) {
       <button class="btn primary" data-act="play"><svg viewBox="0 0 24 24" class="fill" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>Abspielen</button>
       <button class="btn" data-act="shuffle">Zufällig</button>
       <button class="btn" data-act="queue">Zur Warteschlange</button>
+      <button class="btn" data-act="plmenu" aria-label="Mehr zu dieser Playlist" title="Ordner, Favorit, Umbenennen, Löschen …">⋯</button>
     </div>
+    ${mirrorBox(mirror)}
     <div class="tracks">${tracks.map((t, i) => `<button class="track" data-i="${i}" data-id="${esc(t.id)}"><span class="n">${i + 1}</span>
       <span class="tt">${esc(t.title)}<span class="ta">${t._entry ? `<span class="badge ${esc(t.format)}">${esc(t.format)}</span> ` : ''}${artistLinks(t.artist)} · ${esc(t.album || '')}</span></span><span class="tbtns">${p.mine ? swapBtn(i) : ''}${p.mine ? `<span class="tmenu tminus" role="button" tabindex="0" data-tminus="${i}" aria-label="Aus der Playlist entfernen" title="Aus der Playlist entfernen">−</span>` : ''}${menuBtn(t.id)}</span><span class="d">${fmtTime(t.duration)}</span></button>`).join('')}</div>
   </div>`;
@@ -2573,6 +3181,10 @@ async function viewPlaylist(r) {
   content.querySelector('[data-act=play]').onclick = () => { if (player.shuffle) player.toggleShuffle(); player.playList(tracks, 0); };
   content.querySelector('[data-act=shuffle]').onclick = () => { if (!player.shuffle) player.toggleShuffle(); player.playList(tracks, Math.floor(Math.random() * tracks.length)); };
   content.querySelector('[data-act=queue]').onclick = () => { player.enqueue(tracks, false); toast(`„${p.name}“ steht in der Warteschlange.`); };
+  const asItem = { id: p.id, name: p.name, owner: p.owner, image: p.image, mine: p.mine, count: tracks.length };
+  content.querySelector('[data-act=plmenu]').onclick = () => plMenu(asItem);
+  content.querySelector('[data-mrun]')?.addEventListener('click', () => runMirror(mirror).then(() => route()).catch((e) => toast(e.message)));
+  content.querySelector('[data-mset]')?.addEventListener('click', () => mirrorSettings(mirror, asItem));
   markPlaying();
   mountStage(coverSrc({ id: 'pl:' + p.id, image: p.image }, 600));
 }
@@ -2581,6 +3193,7 @@ async function viewPlaylist(r) {
  *  an Apps im Entwicklungsmodus nicht heraus. Dann wenigstens zeigen, was los ist. */
 async function lockedPlaylist(id) {
   const info = (await loadPlaylists().catch(() => [])).find((x) => x.id === id) || { name: 'Playlist' };
+  setTimeout(() => content.querySelector('[data-mirror-this]')?.addEventListener('click', () => mirrorDialog(`https://open.spotify.com/playlist/${id}`)));
   content.innerHTML = `<div class="stack" style="gap:28px">
     <div class="album-head">${coverHtml({ id: 'pl:' + id, title: info.name, artist: info.owner || '', image: info.image }, 600)}
       <div class="stack" style="gap:10px;min-width:0">
@@ -2592,7 +3205,9 @@ async function lockedPlaylist(id) {
     <div class="box" style="max-width:640px"><h3>Spotify gibt die Titel dieser Playlist nicht frei</h3>
       <p style="margin:0;line-height:1.6">Die Playlist gehört nicht dir${info.owner ? `, sondern „${esc(info.owner)}“` : ''}. Spotify zeigt fremde Playlists nur in der eigenen App an, nicht in BulldogBeats.
       Deine eigenen Playlists funktionieren ganz normal.</p>
-      <a class="btn" style="align-self:flex-start;margin-top:6px" href="https://open.spotify.com/playlist/${encodeURIComponent(id)}" target="_blank" rel="noopener">In Spotify öffnen ↗</a>
+      <p style="margin:0;line-height:1.6">Als Spiegel kopiert BulldogBeats sie in eine eigene Playlist, sofern Spotify die Titel dem Server freigibt (bei Playlists anderer Nutzer meist ja, bei Playlists von Spotify selbst nein).</p>
+      <div class="row" style="gap:8px;margin-top:6px"><button class="btn primary" data-mirror-this>↻ Als Spiegel übernehmen</button>
+      <a class="btn" href="https://open.spotify.com/playlist/${encodeURIComponent(id)}" target="_blank" rel="noopener">In Spotify öffnen ↗</a></div>
     </div>
   </div>`;
 }
@@ -3268,6 +3883,9 @@ window.addEventListener('hashchange', route);
   document.body.classList.add('no-track');
   try { lastStatus = await api.status(); } catch (e) { console.error(e); }
   try { await spotify.init(lastStatus?.spotify_client_id); } catch (e) { toast(e.message); }
+  const srv = spotify.takeServerLoginResult();
+  if (srv) toast(srv.ok ? 'Der Server ist jetzt mit Spotify verbunden. Spiegel werden ab jetzt jeden Morgen aufgefrischt.' : srv.error, 8000);
+  if (spotify.isConnected()) Promise.all([loadPlaylists(), loadOrg()]).then(renderNavPlaylists).catch(() => {});
   try { await tidal.init(lastStatus?.tidal_client_id); } catch (e) { toast(e.message); }
   tidal.on(() => renderSources());
   try { await loadLibrary(); } catch (e) { console.error(e); }

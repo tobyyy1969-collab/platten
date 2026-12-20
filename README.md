@@ -95,6 +95,12 @@ der heruntergeladenen Playlist aufs iPhone.
 5. In BulldogBeats: „+“ am Titel → „Für die Spotify-App bereitstellen“ (passiert auch automatisch beim
    Hinzufügen eines eigenen Titels zu einer Playlist). Seite „Spotify-Ordner“ zeigt alles, Format FLAC oder MP3.
 
+## Playlists ordnen und spiegeln
+
+- **Ordner, Reihenfolge, Favoriten:** Auf der Seite *Playlists* Ordner anlegen (auch Unterordner), Playlists hineinziehen oder über „⋯“ verschieben, ★ heftet eine Playlist oben an. In der Seitenleiste lässt sich „Alle Playlists“ samt Ordnern auf- und zuklappen. Das alles gilt nur in BulldogBeats: Spotify gibt Ordner und Reihenfolge über seine Schnittstelle nicht heraus.
+- **Löschen:** „⋯ → Löschen“ entfernt die Playlist auch in Spotify (wie in der Spotify-App). Unter *Zuletzt gelöscht* lässt sie sich 90 Tage lang zurückholen.
+- **Spiegel:** „↻ Playlist spiegeln“ legt eine eigene, private Spotify-Playlist an, die der Server jeden Morgen ab 6 Uhr auffrischt (Ersetzen, Sammeln oder einmal kopieren). Quellen: die Spotify-Charts eines Landes (Top 10–200, täglich oder wöchentlich, gelesen von der Fan-Seite kworb.net, weil Spotify seine eigenen Chart-Playlists für fremde Apps sperrt) oder der Link zur Playlist eines anderen Nutzers. Dafür verbindet man den Server einmal mit Spotify (Knopf im Spiegel-Fenster); die Anmeldung liegt in `data/bulldogbeats.db`.
+
 ## Aufbau
 
 ```
