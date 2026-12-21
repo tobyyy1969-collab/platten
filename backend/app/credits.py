@@ -242,7 +242,7 @@ def work(wid: str) -> dict:
             if r.get("video") or {"medley", "partial"} & set(attrs):
                 continue
             name = "".join((c.get("name") or "") + (c.get("joinphrase") or "") for c in r.get("artist-credit") or []).strip()
-            if not name:
+            if not name or name.startswith("["):  # [unknown] …
                 continue
             e = {"artist": name, "title": r.get("title"), "date": r.get("first-release-date") or "", "cover": "cover" in attrs}
             old = by_artist.get(norm(name))
