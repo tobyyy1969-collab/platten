@@ -71,6 +71,21 @@ CREATE TABLE IF NOT EXISTS playlist_local(
 );
 CREATE INDEX IF NOT EXISTS playlist_local_pl ON playlist_local(playlist);
 
+-- Mitwirkende je Datei (src = 'mb' von MusicBrainz, 'tag' aus den Datei-Tags; whole = am ganzen Album
+-- beteiligt). Nur App-Datenbank, siehe credits.py.
+CREATE TABLE IF NOT EXISTS credits(
+  path TEXT NOT NULL, name TEXT NOT NULL, nkey TEXT NOT NULL, mbid TEXT,
+  grp TEXT NOT NULL, role TEXT NOT NULL, whole INTEGER DEFAULT 0, src TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS credits_path ON credits(path);
+CREATE INDEX IF NOT EXISTS credits_mbid ON credits(mbid);
+CREATE INDEX IF NOT EXISTS credits_nkey ON credits(nkey);
+-- Welche MusicBrainz-Aufnahme zu einer Datei gehört (recording leer = nicht gefunden)
+CREATE TABLE IF NOT EXISTS track_mb(path TEXT PRIMARY KEY, sig TEXT NOT NULL, recording TEXT, fetched REAL NOT NULL);
+-- Komposition je Datei (how = 'eigen' oder 'vorlage' = die Komposition, auf der sie beruht)
+CREATE TABLE IF NOT EXISTS track_works(path TEXT NOT NULL, work TEXT NOT NULL, how TEXT NOT NULL, PRIMARY KEY(path, work));
+CREATE INDEX IF NOT EXISTS track_works_work ON track_works(work);
+
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(
   key TEXT PRIMARY KEY, plain TEXT, synced TEXT, lang TEXT, source TEXT,
@@ -105,6 +120,8 @@ def init() -> None:
     for c in ("rg_tg", "rg_tp", "rg_ag", "rg_ap"):  # ReplayGain aus den Tags (dB bzw. Spitze 0..1)
         if c not in tcols:
             con.execute(f"ALTER TABLE tracks ADD COLUMN {c} REAL")
+    if "people" not in tcols:  # Komponist, Texter, Produzent … aus den Tags (JSON)
+        con.execute("ALTER TABLE tracks ADD COLUMN people TEXT")
     con.commit()
 
 

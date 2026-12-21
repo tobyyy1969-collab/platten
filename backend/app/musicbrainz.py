@@ -71,13 +71,14 @@ def _mb(path: str, **params):
 
 def _mb_locked(path: str, params: dict):
     global _mb_last
+    timeout = params.pop("_timeout", 15)  # Alben mit allen Beteiligten brauchen länger
     with _mb_lock:
         for attempt in range(5):
             wait = 1.1 - (time.time() - _mb_last)
             if wait > 0:
                 time.sleep(wait)
             try:
-                return _get(f"{MB}/{path}", params)
+                return _get(f"{MB}/{path}", params, timeout)
             except urllib.error.HTTPError as e:
                 # 503 = MusicBrainz ist ausgelastet oder bremst: kurz warten und noch einmal
                 if e.code not in (429, 502, 503, 504) or attempt == 4:

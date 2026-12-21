@@ -19,7 +19,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, config, db, folders, loudness, lyrics, musicbrainz, playlists, scanner, spotifyquelle, stats, tagwrite
+from . import access, config, credits, db, folders, loudness, lyrics, musicbrainz, playlists, scanner, spotifyquelle, stats, tagwrite
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -73,6 +73,7 @@ def startup() -> None:
         threading.Thread(target=_scan_loop, daemon=True, name="scan").start()
     if os.environ.get("BB_NO_PREFETCH") != "1":
         threading.Thread(target=musicbrainz.prefetch_loop, daemon=True, name="mb-prefetch").start()
+        threading.Thread(target=credits.loop, daemon=True, name="mb-credits").start()
     threading.Thread(target=spotifyquelle.loop, args=(_cover_bytes,), daemon=True, name="spotify-quelle").start()
     if os.environ.get("BB_NO_MIRRORS") != "1":
         threading.Thread(target=playlists.loop, daemon=True, name="spiegel").start()
@@ -769,6 +770,9 @@ def _track_out(r, gains: dict | None = None) -> dict:
             "album_id": r["album_id"], "disc": r["disc"], "track": r["track"], "format": r["format"],
             "duration": r["duration"], "bitrate": r["bitrate"], "samplerate": r["samplerate"],
             "bitdepth": r["bitdepth"], "year": r["year"], "disc_name": scanner.disc_label(r["dir"])}
+
+
+credits.routes(app, _track_out)
 
 
 @app.get("/api/album/{aid}")
