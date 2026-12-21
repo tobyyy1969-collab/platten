@@ -4,11 +4,14 @@ import { Player, IOS, soundSupported } from './player.js';
 import * as spotify from './spotify.js';
 import * as tidal from './tidal.js';
 import * as importer from './importer.js';
+import { Listener } from './listen.js';
+import { createStats } from './stats.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const content = $('#content');
 const player = new Player($('#audio'));
+new Listener(player); // zählt Wiedergaben für die Hörstatistik
 const VA = 'Verschiedene Interpreten';
 const CHUNK = 270;
 const mobile = () => matchMedia('(max-width: 820px)').matches;
@@ -259,18 +262,18 @@ async function route() {
   current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'statistik'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
   if (['playlist', 'playlists'].includes(r.view) || $('.nav-link.pl-item.active')) renderNavPlaylists();
   const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}` : null;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (plKey || navKey)));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', statistik: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, statistik: viewStats };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -3215,6 +3218,7 @@ async function lockedPlaylist(id) {
 function viewOffline() {
   content.innerHTML = `<h1 class="page">Mehr</h1>
     <div class="stack" style="gap:10px;max-width:560px;margin-bottom:28px">
+      <a class="box more-link" href="#/statistik"><b>Hörstatistik</b><span class="muted">Meistgespielt, lange nicht gehört und Jahresrückblick</span></a>
       <a class="box more-link" href="#/musikordner"><b>Musikordner</b><span class="muted">Welche Ordner auf dem Server eingelesen werden</span></a>
       <a class="box more-link" href="#/spotifyordner"><b>Spotify-Ordner</b><span class="muted">Eigene Titel für die Spotify-App bereitstellen, auch unterwegs am iPhone</span></a>
       <button class="box more-link" data-manage-cats style="text-align:left"><b>Kategorien</b><span class="muted">Eigene Kategorien wie „Solo Deutsch“ umbenennen oder löschen</span></button>
@@ -3225,6 +3229,11 @@ function viewOffline() {
     FLAC wird dafür kleiner umgewandelt, damit es unterwegs weniger Platz braucht.</div>`;
   content.querySelector('[data-manage-cats]').onclick = () => manageCatsDialog();
 }
+
+// ---------------------------------------------------------------- Hörstatistik (stats.js)
+
+const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCircle, artistLinks, menuBtn, remember, markPlaying, loadLibrary,
+  isCurrent: (key) => current.key === key });
 
 // ---------------------------------------------------------------- Klang: Lautstärkeangleich und Überblenden
 

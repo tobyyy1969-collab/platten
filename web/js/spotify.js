@@ -236,6 +236,8 @@ export function toTrack(t, album) {
     uri: t.uri,
     title: t.name,
     artist: joinArtists(t.artists),
+    mainArtist: t.artists?.[0]?.name,
+    albumArtist: album?.artist ?? joinArtists(t.album?.artists),
     album: album?.title ?? t.album?.name,
     album_id: album?.id ?? (t.album ? 'sp:' + t.album.id : null),
     image: album?.image ?? image(t.album?.images, 300),
@@ -522,7 +524,7 @@ export async function position() {
   if (uri === currentUri && d?.is_playing) started = true;
   if (started && uri && uri !== currentUri && runUris.includes(uri)) {
     currentUri = uri;
-    emit({ type: 'remote-track', uri });
+    emit({ type: 'remote-track', uri, pos: st.pos, dur: st.dur });
   } else if (started && !endedFired && (!d || (uri !== currentUri && !runUris.includes(uri)) || (!d.is_playing && st.pos === 0))) {
     endedFired = true;
     emit('ended');
