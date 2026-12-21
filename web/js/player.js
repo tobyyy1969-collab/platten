@@ -51,7 +51,7 @@ export class Player extends EventTarget {
       if (this.engine !== 'spotify') return;
       if (ev === 'ended') this.onEnded();
       else if (ev === 'state') this.pollSpotify(true);
-      else if (ev?.type === 'remote-track') this.followRemote(ev.uri);
+      else if (ev?.type === 'remote-track') this.followRemote(ev);
       else if (ev?.type === 'error') this.fail(ev.message);
     });
 
@@ -207,12 +207,16 @@ export class Player extends EventTarget {
   }
 
   /** Spotify Connect hat selbst zum nächsten Titel unserer Liste gewechselt. */
-  followRemote(uri) {
+  followRemote({ uri, pos = 0, dur = 0 }) {
     for (let k = this.pos + 1; k < this.order.length; k++) {
       if (this.queue[this.order[k]].uri === uri) {
+        const e = new Event('track');
+        e.remote = true; // für die Hörstatistik: dazwischen gelaufene Titel
+        e.between = this.order.slice(this.pos + 1, k).map((i) => this.queue[i]);
         this.pos = k;
+        this.sp = { ...this.sp, pos, dur };
         this.updateMediaSession();
-        this.dispatchEvent(new Event('track'));
+        this.dispatchEvent(e);
         return;
       }
     }
