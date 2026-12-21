@@ -4,6 +4,7 @@ import { Player, IOS, soundSupported } from './player.js';
 import * as spotify from './spotify.js';
 import * as tidal from './tidal.js';
 import * as importer from './importer.js';
+import { initCredits } from './credits.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -259,18 +260,18 @@ async function route() {
   current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'mitwirkende'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
-  const navKey = ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
+  const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
   if (['playlist', 'playlists'].includes(r.view) || $('.nav-link.pl-item.active')) renderNavPlaylists();
   const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}` : null;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (plKey || navKey)));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -371,6 +372,7 @@ function trackMenu(t) {
     ${own && sq.enabled ? (sq.ids.has(+t.id)
       ? `<button class="sheet-item" data-m="sq-del"><b>Aus dem Spotify-Ordner nehmen</b><span class="muted">Löscht nur die Kopie, deine Datei bleibt</span></button>`
       : `<button class="sheet-item" data-m="sq"><b>Für die Spotify-App bereitstellen</b><span class="muted">Kopie in den Spotify-Ordner, dann unter „Lokale Dateien“ in Spotify</span></button>`) : ''}
+    <button class="sheet-item" data-m="credits"><b>Mitwirkende und andere Fassungen</b><span class="muted">Wer dabei war und von wem das Original ist</span></button>
     <button class="sheet-item" data-m="next"><b>Als Nächstes spielen</b></button>
     <button class="sheet-item" data-m="queue"><b>Zur Warteschlange</b></button>`, (el) => {
     el.querySelector('[data-m=sq]')?.addEventListener('click', async (e) => {
@@ -381,6 +383,7 @@ function trackMenu(t) {
       closeSheet();
       try { await api.sqRemove({ track: t.id }); sq.ids.delete(+t.id); toast(`Kopie von „${t.title}“ ist aus dem Spotify-Ordner entfernt.`); } catch (err) { toast('Entfernen: ' + err.message); }
     });
+    el.querySelector('[data-m=credits]').onclick = () => credits.songSheet(t);
     el.querySelector('[data-m=next]').onclick = () => { closeSheet(); player.enqueue([t], true); toast(`„${t.title}“ kommt als Nächstes.`); };
     el.querySelector('[data-m=queue]').onclick = () => { closeSheet(); player.enqueue([t], false); toast(`„${t.title}“ steht in der Warteschlange.`); };
     const ownBtn = el.querySelector('[data-m=own]');
@@ -854,6 +857,8 @@ document.addEventListener('click', (e) => {
   f.appendChild(i); document.body.appendChild(f); f.submit(); f.remove();
 }, true);
 
+const isLocalId = (id) => !String(id).includes(':');
+
 /** Interpreten als Verweise auf ihre Seite (mehrere, mit Komma getrennt, einzeln). */
 const artistLinks = (names) => String(names || '').split(', ').filter(Boolean)
   .map((n) => `<span class="alink" role="link" tabindex="0" data-artist="${esc(n)}">${esc(n)}</span>`).join(', ');
@@ -1063,10 +1068,12 @@ async function viewAlbum(r) {
           ${spotifyLine()}
           ${tidalLine()}
         </div>
+        ${isLocalId(a.id) ? '<div class="box" id="album-credits" hidden></div>' : ''}
         <div class="box about"><h3>Über das Album</h3>${a.label ? `<p>Label: ${esc(a.label)}</p>` : ''}<div class="mb-info" id="album-mb"></div>${wikiLinks(wikiQ + ' Album', wikiQ + ' album')}${albumRefs(a.artist, a.title)}</div>
       </aside>
     </div>`;
     albumMb(a);
+    if (isLocalId(a.id)) credits.albumBox(a);
     albumTint(a, content, r.key);
     const ids = new Set(Object.values(a.sources).flat().map((t) => String(t.id)));
     mountStage(coverSrc(a, 600), (t) => t.album_id === a.id || ids.has(String(t.id)));
@@ -1126,6 +1133,11 @@ function markPlaying() {
   $$('.track', content).forEach((b) => b.classList.toggle('playing', b.dataset.id === id));
 }
 
+// ---------------------------------------------------------------- Mitwirkende und Fassungen (credits.js)
+
+const credits = initCredits({ content, player, sheet, remember, menuBtn, artistLinks, albumTile, markPlaying,
+  isOwn: (t) => isOwnTrack(t), current: () => current, album: (id) => lib.byId.get(id), ready: () => (lib.version ? null : loadLibrary()) });
+
 // ---------------------------------------------------------------- Interpret
 
 async function viewArtist(r) {
@@ -1150,6 +1162,7 @@ async function viewArtist(r) {
         </div>
       </div>
     </div>
+    <div id="artist-credits"></div>
     <div id="artist-bio"></div>
     <section class="box refs-box"><h3>Charts und weitere Infos</h3>${artistRefs(d.name)}</section>
     <section class="stack" style="gap:14px"><h2 class="section">Alben</h2>
@@ -1165,6 +1178,7 @@ async function viewArtist(r) {
   if (spotify.isConnected()) artistFromSpotify(d.name, all, r.key);
   if (tidal.isConnected()) artistFromTidal(d.name, all, r.key);
   artistInfo(d.name, r.key);
+  credits.artistHint($('#artist-credits'), d.name);
   const collect = async () => {
     const out = [];
     for (const a of all) {
@@ -1790,7 +1804,7 @@ async function viewSearch(r) {
   }
   const spQuery = spotify.isConnected() ? spotify.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
   const tdQuery = tidal.isConnected() ? tidal.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
-  const [res, sp, td] = await Promise.all([api.search(q), spQuery, tdQuery, lib.version ? null : loadLibrary()]);
+  const [res, sp, td, ppl] = await Promise.all([api.search(q), spQuery, tdQuery, credits.find(q), lib.version ? null : loadLibrary()]);
   if (current.key !== key) return;
   const norm = (s) => String(s).toLocaleLowerCase('de').normalize('NFD').replace(/\p{M}/gu, '');
   const nq = norm(q);
@@ -1828,7 +1842,8 @@ async function viewSearch(r) {
     <div class="stack" style="gap:6px"><h1 class="page" style="font-size:30px">Ergebnisse für „${esc(q)}“</h1>
       <span class="muted">Reihenfolge: ${order}. Alle Treffer werden gezeigt.</span></div>
     ${artists.length ? `<section class="result-group"><h2 class="section" style="font-size:18px">Interpreten</h2><div class="chips">${artists.map((n) => `<a class="chip" href="#/interpret/${encodeURIComponent(n)}">${esc(n)}</a>`).join('')}</div></section>` : ''}
-    ${body || (artists.length ? '' : '<p class="muted">Nichts gefunden.</p>')}
+    ${credits.searchRow(ppl)}
+    ${body || (artists.length || ppl.length ? '' : '<p class="muted">Nichts gefunden.</p>')}
   </div>`;
   $$('.track', content).forEach((b) => b.addEventListener('click', () => {
     const t = tracksById.get(b.dataset.id);
@@ -1867,6 +1882,7 @@ function viewPlayer(r) {
         <span class="qt"><b>${esc(q.title)}</b><span>${artistLinks(q.artist)} · ${esc(q.album || '')}</span></span>
         <span class="badge ${esc(q.format)}">${esc(q.format)}</span><span class="muted">${fmtTime(q.duration)}</span></button>`).join('')}</div>`,
     info: () => `<div class="stack" style="gap:12px;max-width:620px"><p style="margin:0;line-height:1.6">${esc(t.title)} von ${esc(t.artist)}${t.album ? `, aus „${esc(t.album)}“` : ''}${t.year ? ` (${t.year})` : ''}.</p>
+      <div id="song-credits"></div>
       ${wikiLinks(`${t.title} ${t.artist}`)}${songRefs(t.artist, t.title)}</div>`,
   };
   const where = t.source === 'spotify'
@@ -1908,6 +1924,7 @@ function viewPlayer(r) {
   updatePlayState();
   updateTime();
   if (tab === 'lyrics') loadLyrics(t);
+  if (tab === 'info') credits.songInto($('#song-credits'), t);
 }
 
 // ---------------------------------------------------------------- Liedtexte
@@ -3215,6 +3232,7 @@ async function lockedPlaylist(id) {
 function viewOffline() {
   content.innerHTML = `<h1 class="page">Mehr</h1>
     <div class="stack" style="gap:10px;max-width:560px;margin-bottom:28px">
+      <a class="box more-link" href="#/mitwirkende"><b>Mitwirkende</b><span class="muted">Komponisten, Musiker und Produzenten in deiner Sammlung</span></a>
       <a class="box more-link" href="#/musikordner"><b>Musikordner</b><span class="muted">Welche Ordner auf dem Server eingelesen werden</span></a>
       <a class="box more-link" href="#/spotifyordner"><b>Spotify-Ordner</b><span class="muted">Eigene Titel für die Spotify-App bereitstellen, auch unterwegs am iPhone</span></a>
       <button class="box more-link" data-manage-cats style="text-align:left"><b>Kategorien</b><span class="muted">Eigene Kategorien wie „Solo Deutsch“ umbenennen oder löschen</span></button>

@@ -7,6 +7,7 @@ als MP3 erscheint nur einmal (mit beiden Quellen).
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -35,7 +36,7 @@ _VA_PREFIX = re.compile(r"^\s*(va|v\.\s*a\.?|various( artists)?|verschiedene( in
 # Bei Änderungen an der Album-Bildung erhöhen: dann wird beim nächsten Start neu zusammengestellt.
 GROUPING_VERSION = "7"
 # Bei neuen Tag-Feldern erhöhen: dann werden alle Dateien einmal neu gelesen.
-TAGS_VERSION = "2"  # 2: ReplayGain
+TAGS_VERSION = "3"  # 2: ReplayGain, 3: Mitwirkende
 # "Kuschel Jazz 2003 CD 1", "Modern Rock Disc 2", "Album (CD2)"
 _DISC_SUFFIX = re.compile(r"[\s,:;_\-–]*[\(\[]?\s*(?:cd|disc|disk)\s*(\d{1,2})(?:\s*(?:of|von|/)\s*\d+)?\s*[\)\]]?\s*$", re.I)
 _LOOSE_PARENT = re.compile(r"single|einzel", re.I)
@@ -133,6 +134,27 @@ def _replaygain(get) -> dict:
     return out
 
 
+# Beteiligte in den Tags: Feldname → Rolle wie bei MusicBrainz
+_PEOPLE_FLAC = {"composer": "composer", "lyricist": "lyricist", "writer": "writer", "arranger": "arranger",
+                "conductor": "conductor", "producer": "producer", "engineer": "engineer", "mixer": "mix", "remixer": "remixer"}
+_PEOPLE_ID3 = {"TCOM": "composer", "TEXT": "lyricist", "TPE3": "conductor", "TPE4": "remixer"}
+_PEOPLE_PAIRS = {"producer": "producer", "engineer": "engineer", "mix": "mix", "arranger": "arranger"}
+
+
+def _names(values) -> list[str]:
+    """"John Lennon/Paul McCartney" → einzelne Namen. Kommas trennen nur, wenn überall Vor- und Nachname steht."""
+    out = []
+    for v in values or []:
+        for part in re.split(r"\s*[/;\x00]\s*", str(v)):
+            bits = [b.strip() for b in part.split(",")]
+            out += bits if len(bits) > 1 and all(" " in b for b in bits) else [part.strip()]
+    return [n for n in dict.fromkeys(out) if n]
+
+
+def _people_json(found: list) -> str | None:
+    return json.dumps(found, ensure_ascii=False) if found else None
+
+
 def read_file(path: str, fmt: str) -> dict:
     if fmt == "FLAC":
         f = FLAC(path)
@@ -148,6 +170,7 @@ def read_file(path: str, fmt: str) -> dict:
             bitrate=int(info.bitrate / 1000) if info.bitrate else None,
             samplerate=info.sample_rate, bitdepth=info.bits_per_sample,
             picture=1 if f.pictures else 0, lyrics=1 if g("lyrics", "unsyncedlyrics") else 0,
+            people=_people_json([[role, [], n] for k, role in _PEOPLE_FLAC.items() for n in _names(t.get(k) if t else None)]),
             **_replaygain(lambda k: g(k, k.upper())),
         )
     f = MP3(path)
@@ -174,6 +197,11 @@ def read_file(path: str, fmt: str) -> dict:
             if gains[f"rg_{which}g"] is None:
                 gains[f"rg_{which}g"] = round(t[k].gain, 2)
                 gains[f"rg_{which}p"] = t[k].peak or None
+    people = [[role, [], n] for k, role in _PEOPLE_ID3.items() if t and t.get(k) is not None for n in _names(t[k].text)]
+    for k in ("TIPL", "IPLS"):
+        for pair in (t[k].people if t and t.get(k) is not None else []):
+            if len(pair) == 2 and str(pair[0]).lower() in _PEOPLE_PAIRS:
+                people += [[_PEOPLE_PAIRS[str(pair[0]).lower()], [], n] for n in _names([pair[1]])]
     return dict(
         title=g("TIT2"), artist=g("TPE1"), albumartist=g("TPE2"), album=g("TALB"),
         disc=_int(g("TPOS")), track=_int(g("TRCK")),
@@ -183,6 +211,7 @@ def read_file(path: str, fmt: str) -> dict:
         samplerate=f.info.sample_rate, bitdepth=None,
         picture=1 if any(k.startswith("APIC") for k in keys) else 0,
         lyrics=1 if any(k.startswith("USLT") for k in keys) else 0,
+        people=_people_json(people),
         **gains,
     )
 
@@ -219,7 +248,7 @@ def _walk(root: Path):
 
 COLS = ["path", "dir", "mtime", "size", "format", "title", "artist", "albumartist", "album",
         "disc", "track", "year", "genre", "duration", "bitrate", "samplerate", "bitdepth",
-        "compilation", "picture", "lyrics", "rg_tg", "rg_tp", "rg_ag", "rg_ap", "added"]
+        "compilation", "picture", "lyrics", "rg_tg", "rg_tp", "rg_ag", "rg_ap", "people", "added"]
 UPSERT = (f"INSERT INTO tracks({','.join(COLS)}) VALUES({','.join('?' * len(COLS))}) "
           "ON CONFLICT(path) DO UPDATE SET " +
           ",".join(f"{c}=excluded.{c}" for c in COLS if c not in ("path", "added")))
@@ -550,4 +579,6 @@ def rebuild() -> None:
         w.executemany("INSERT INTO search(kind, ref, title, artist, album) VALUES(?,?,?,?,?)", fts)
         w.execute("INSERT OR REPLACE INTO meta VALUES('library_version', ?)", (str(time.time()),))
         w.execute("INSERT OR REPLACE INTO meta VALUES('grouping_version', ?)", (GROUPING_VERSION,))
+        from . import credits  # erst hier: credits nutzt selbst norm() aus dieser Datei
+        credits.sync_tags(w)
     log.info("%d Alben aus %d Titeln", len(album_rows), len(rows))

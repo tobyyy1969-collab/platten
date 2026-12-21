@@ -70,6 +70,10 @@ Unter „Klang“ (Mac: Seitenleiste, iPhone: Mehr) gibt es Lautstärkeangleich 
 
 Zeigt Alben ohne Cover, ohne Jahr, mögliche Duplikate (gleiches Album unter anderem Namen, Titel doppelt im Album) und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
 
+### Mitwirkende und Fassungen
+
+Albumseite, „+“ am Lied und „Über das Lied“ zeigen, wer beteiligt war (Musik, Text, Gesang, Instrumente, Produktion, Technik). Ein Klick auf einen Namen zeigt alles in der Sammlung, woran die Person mitgewirkt hat; die Seite *Mitwirkende* listet alle. Beim Lied stehen außerdem das Original und andere Fassungen. Quellen sind MusicBrainz und die Tags der Dateien (COMPOSER, LYRICIST, PRODUCER …). Der Server schlägt die ganze Sammlung nach und nach im Hintergrund nach (höchstens eine Anfrage pro Sekunde), gespeichert wird nur in der App-Datenbank.
+
 ### Auf dem iPhone als App
 
 Die https-Adresse in Safari öffnen, Teilen-Knopf, „Zum Home-Bildschirm“.
