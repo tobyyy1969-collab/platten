@@ -1,37 +1,87 @@
-# Plattenregal: eigene Oberfläche + Navidrome als Musikserver
-# Start:  docker compose up -d
 services:
-  navidrome:
-    image: deluan/navidrome:0.64.2
-    container_name: plattenregal-navidrome
+  bulldogbeats:
+    build: .
+    image: bulldogbeats:latest
+    container_name: bulldogbeats
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
-      - "${NAVIDROME_PORT:-4533}:4533"     # Verwaltung (Benutzer, Scan) unter http://SERVER:4533
+      - "${PORT:-8484}:8080"
     environment:
-      ND_SCANNER_SCHEDULE: "@every 1h"     # neue Alben stündlich einlesen
-      ND_SCANNER_WATCHERWAIT: "10s"        # Änderungen im Ordner zusätzlich sofort erkennen
-      ND_SUBSONIC_ARTISTPARTICIPATIONS: "true"   # Interpreten-Seite zeigt auch Sampler, auf denen sie vorkommen
-      ND_LYRICSPRIORITY: ".lrc,.txt,embedded"
-      ND_ENABLESTARRATING: "true"
-      ND_ENABLEFAVOURITES: "true"
-      ND_ENABLEDOWNLOADS: "true"
-      ND_DEFAULTLANGUAGE: "de"
-      ND_LOGLEVEL: "info"
-      # Künstlerfotos kommen automatisch von Deezer; mit Last.fm-Schlüssel zusätzlich Biografien
-      ND_LASTFM_APIKEY: "${LASTFM_APIKEY:-}"
-      ND_LASTFM_SECRET: "${LASTFM_SECRET:-}"
+      MUSIC_DIRS: /music/flac,/music/mp3
+      RESCAN_HOURS: ${RESCAN_HOURS:-6}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
+      # Passwort für den Zugang von unterwegs (Tailscale Funnel). Zu Hause nie nötig.
+      ZUGANG_PASSWORT: ${ZUGANG_PASSWORT:-}
+      # Nur zur Anzeige in der App (Seite "Musikordner"): wie die Ordner auf dem Server heißen.
+      MUSIC_BASE_HOST: ${MUSIK_BASIS:-${FLAC_DIR}}
+      FLAC_DIR_HOST: ${FLAC_DIR}
+      # Ordner für Kopien eigener Titel, den die Spotify-App am Mac als Quelle nutzt (leer = aus).
+      SPOTIFY_QUELLE_HOST: ${SPOTIFY_QUELLE:-}
+      TZ: ${TZ:-Europe/Berlin}
+      # Nächtliche Sicherung nach data/backup (Uhrzeit, Anzahl Stände) und Spiegelung mit rclone
+      BACKUP_TIME: ${BACKUP_TIME:-03:30}
+      BACKUP_KEEP: ${BACKUP_KEEP:-30}
+      BACKUP_KOPIE: ${BACKUP_KOPIE:-auto}
+      CLOUD_REMOTE: ${CLOUD_REMOTE:-gdrive}
+      CLOUD_FOLDER: ${CLOUD_FOLDER:-BulldogBeats-Sicherung}
+      CLOUD_MAX_GB: ${CLOUD_MAX_GB:-1}
     volumes:
-      - ./data/navidrome:/data
-      - "${MUSIC_DIR:?Bitte MUSIC_DIR in der Datei .env setzen}:/music:ro"   # nur lesen: deine FLACs werden nie verändert
+      # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
+      - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}
+      - ${MP3_DIR:-./ohne-mp3}:/music/mp3:${MUSIC_MODE:-ro}
+      # Grundordner, in dem man in der App (Mehr → Musikordner) die einzulesenden Ordner wählt.
+      # Ohne MUSIK_BASIS in der .env ist das der FLAC-Ordner selbst.
+      - ${MUSIK_BASIS:-${FLAC_DIR}}:/music/basis:${MUSIC_MODE:-ro}
+      - ./data:/data
+      # Spotify-Quelle: hier legt die App Kopien (nie die Originale) eigener Titel ab.
+      - ${SPOTIFY_QUELLE:-./ohne-spotify-quelle}:/spotify-quelle
+    # Zeigt in "docker ps", ob die App wirklich antwortet (healthy/unhealthy)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/status', timeout=8)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # Protokolle begrenzen, damit sie die Platte des Servers nicht füllen
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
-  web:
-    image: nginx:1.29-alpine
-    container_name: plattenregal-web
+  # Optional: https://<server>.<tailnet>.ts.net auch direkt im Heimnetz (siehe README).
+  # Einschalten mit COMPOSE_PROFILES=heimnetz in .env.
+  heimnetz:
+    image: caddy:2.8.4
+    container_name: bulldogbeats-heimnetz
+    profiles: ["heimnetz"]
     restart: unless-stopped
-    depends_on: [navidrome]
+    depends_on: [bulldogbeats]
     ports:
-      - "${WEB_PORT:-8080}:80"             # Oberfläche unter http://SERVER:8080
+      - "${LAN_IP:-0.0.0.0}:443:443"
+    environment:
+      TS_HOST: ${TS_HOST:-}
     volumes:
-      - ./web:/usr/share/nginx/html:ro
-      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./Caddyfile.heimnetz:/etc/caddy/Caddyfile:ro
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+      - ./data/caddy:/data
+
+  # Optional: den Spotify-Ordner im Heimnetz freigeben, damit der Mac ihn im Finder verbinden kann
+  # (smb://<LAN_IP>/Spotify-Quelle). Einschalten mit COMPOSE_PROFILES=spotifyquelle in .env
+  # (mehrere Profile mit Komma, z. B. heimnetz,spotifyquelle). Nicht nötig, wenn der Server
+  # den Ordner schon anders freigibt.
+  spotifyquelle-freigabe:
+    image: dockurr/samba:latest
+    container_name: bulldogbeats-spotifyquelle
+    profiles: ["spotifyquelle"]
+    restart: unless-stopped
+    environment:
+      NAME: Spotify-Quelle
+      USER: ${SAMBA_BENUTZER:-juergen}
+      PASS: ${SAMBA_PASSWORT:-}
+      UID: ${PUID:-1000}
+      GID: ${PGID:-1000}
+    ports:
+      - "${LAN_IP:-0.0.0.0}:445:445"
+    volumes:
+      - ${SPOTIFY_QUELLE:-./ohne-spotify-quelle}:/shared

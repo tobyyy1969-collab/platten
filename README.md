@@ -1,90 +1,208 @@
-# Plattenregal
+# BulldogBeats
 
-Eine eigene Oberfläche für deine FLAC-Sammlung auf dem Linux-Homeserver: Cover-Raster, Sampler-Ansicht, Interpreten, Playlists, Lyrics und Wiedergabe direkt im Browser in voller FLAC-Qualität.
+Deine Musik in einer hellen, ruhigen App für MacBook und iPhone: FLAC-Alben und MP3s vom eigenen Server, später zusammen mit Spotify. Im Mittelpunkt stehen die Alben.
 
-## So ist es aufgebaut
-
-```
-Laptop (Browser)  ──►  http://SERVER:8080  ──►  nginx (Plattenregal-Oberfläche)
-                                                   │  /rest/…
-                                                   ▼
-                                                Navidrome (Musikserver, liest /music nur lesend)
-                                                   │
-                                                   ▼
-                                                deine FLAC-Ordner
-```
-
-* **Navidrome** (Open Source) übernimmt das Einlesen der Tags und Cover, die Datenbank, Bewertungen, Favoriten, Playlists und Lyrics. Es scannt neue Alben stündlich und bemerkt Änderungen im Ordner sofort.
-* **Plattenregal** ist die eigene Oberfläche davor. Sie spricht mit Navidrome über die offene Subsonic-Schnittstelle. Später kommt hier Spotify dazu (Schritt 2).
-* Deine Musikdateien werden **nur gelesen**, nie verändert.
-
-## Installation auf dem Linux-Server
-
-Voraussetzung: Docker mit dem Compose-Plugin (`docker compose version` sollte eine Version zeigen).
-
-1. Das Repo auf den Server holen:
-   ```bash
-   git clone https://github.com/tobyyy1969-collab/platten.git ~/plattenregal
-   ```
-   (Da das Repo privat ist, fragt git nach deinem GitHub-Namen und einem Zugriffstoken als Passwort.)
-2. Einstellungen anlegen:
-   ```bash
-   cd ~/plattenregal
-   cp .env.example .env
-   nano .env        # MUSIC_DIR auf deinen Musikordner setzen, PUID/PGID mit "id -u" und "id -g" prüfen
-   ```
-3. Starten:
-   ```bash
-   docker compose up -d
-   ```
-4. Im Browser am Laptop **http://SERVER-IP:4533** öffnen (Navidrome) und den ersten Benutzer anlegen. Dieser wird Administrator. Der erste Scan läuft automatisch; bei ca. 1.000 Alben dauert er einige Minuten.
-5. Dann **http://SERVER-IP:8080** öffnen und mit demselben Benutzer anmelden. Fertig.
-
-Aktualisieren: `git pull && docker compose pull && docker compose up -d`. Stoppen: `docker compose down`.
-
-## Was die Oberfläche kann
+## Was BulldogBeats kann
 
 | Bereich | Funktionen |
 |---|---|
-| **Meine Alben** | Cover-Raster, Sortierung nach Interpret, Titel, Jahr, zuletzt hinzugefügt, Bewertung, zuletzt gespielt. Filter nach Text, Genre, Favoriten und „mit / ohne / nur Sampler“. „Jetzt wiedergeben“ spielt einen Zufallsmix aus der aktuellen Ansicht. |
-| **Album** | Großes Cover (anklickbar), Titelliste mit CD-Trennung, Format (z. B. FLAC 16/44,1), Bewertung, Favorit, Abspielen, Zufällig, Als Nächstes, Warteschlange, zu Playlist. |
-| **Sampler** | Eigene Ansicht. Auf Samplern steht bei jedem Titel der Interpret, verlinkt auf seine Seite. |
-| **Interpreten** | Alphabetisch mit Sprungleiste. Optional auch Interpreten, die nur auf Samplern vorkommen. Die Interpretenseite zeigt eigene Alben **und „Auf Samplern“** mit genau den Titeln dieses Interpreten. |
-| **Playlists** | Anlegen, Titel oder ganze Alben hinzufügen, entfernen, umbenennen, löschen. Sie liegen in Navidrome und gelten damit auch in anderen Subsonic-Apps. |
-| **Lyrics** | Rechtes Seitenfenster. Synchronisierte Lyrics laufen mit und lassen sich anklicken, um zu springen. |
-| **Player** | Zufall, Wiederholen (alle / einen), Warteschlange, Lautstärke, Medientasten der Tastatur. Leertaste = Pause, Shift+Pfeil = Titel vor/zurück, `/` = Suche. |
+| **Einlesen** | Liest alle FLAC- und MP3-Dateien, auch in Unterordnern (CD1/CD2, Disc 2 …). Alben werden über die Tags gebildet, nicht über Ordner. Dasselbe Album als FLAC und MP3 erscheint nur einmal, mit beiden Quellen. Sampler werden erkannt. Fehlende Tags werden aus Datei- und Ordnernamen ergänzt. Nur geänderte Dateien werden neu gelesen. Ist eine Festplatte nicht eingebunden, bleibt die Bibliothek erhalten. |
+| **Übersicht** | Alben (endlos scrollen), Interpreten, Jahre. Sortieren nach Interpret, Titel, Jahr, neu hinzugefügt. Filter nach Quelle. |
+| **Album** | Cover, Titelliste mit CDs, Quellenauswahl (FLAC oder MP3), Abspielen, Zufällig, Als Nächstes, Warteschlange. |
+| **Interpret** | Alle eigenen Alben und Auftritte auf Samplern. |
+| **Suche** | Interpreten, Alben und Titel; Umlaute egal („gronemeyer“ findet „Grönemeyer“). Treffer nach Quelle getrennt. |
+| **Wiedergabe** | Auf dem Gerät (auch Bluetooth), Warteschlange, Zufall, Wiederholen, Sperrbildschirm-Steuerung auf dem iPhone. Mac: Leertaste = Pause, ← → = Titel, Shift + ← → = 10 Sekunden, ⌘F = Suche. |
 
-Hell- und Dunkelmodus folgen der Einstellung deines Laptops.
+| **Spotify** | Anmelden im Browser (links unten „Mit Spotify verbinden“, nur über die https-Adresse). Gespeicherte Spotify-Alben erscheinen in der Übersicht; dasselbe Album lokal und bei Spotify nur einmal, mit Quellenauswahl. Eigene Alben werden bei Spotify gesucht und lassen sich dort speichern. Suche zeigt erst Spotify, dann FLAC, dann MP3. Spotify-Playlists ansehen, abspielen, neu anlegen, Alben hinzufügen. Wiedergabe am Mac direkt im Browser, am iPhone über die Spotify-App (Spotify Connect, Gerät wählbar). Spotify Premium nötig. |
 
-## Wie deine Tags genutzt werden
+Kommt als Nächstes: Cover und Infos aus dem Netz, Liedtexte, Biografien, Lückenanzeige (Stufe 3), Tag-Bearbeitung und Offline-Download (Stufe 4).
 
-* **Sampler** werden erkannt, wenn `COMPILATION=1` gesetzt ist oder der Album-Interpret „Various Artists“ heißt (MusicBrainz Picard macht beides automatisch).
-* **Cover**: eingebettet oder als `cover.jpg` / `folder.jpg` im Albumordner.
-* **Lyrics**: aus dem Tag `LYRICS` (gern im LRC-Format mit Zeitmarken) oder aus einer `.lrc`-Datei mit gleichem Namen neben der FLAC-Datei.
-* **Mehrere CDs**: über `DISCNUMBER`.
-* **Künstlerfotos** holt Navidrome automatisch aus dem Netz (Deezer). Mit einem Last.fm-Schlüssel in `.env` kommen Biografien dazu.
+## Installation auf dem Server
 
-Wenn ein Album falsch einsortiert ist, Tags korrigieren. Navidrome bemerkt die Änderung von selbst.
+Voraussetzung: Docker mit Compose (`docker compose version` zeigt eine Version) und Tailscale.
 
-## Schritt 2: Spotify (geplant)
-
-* Anmeldung mit deinem Spotify-Premium-Konto über die offizielle Spotify-Schnittstelle (Web API) und Wiedergabe im Browser über das Spotify Web Playback SDK.
-* Gemeinsame Bibliothek: deine gespeicherten Spotify-Alben und deine FLACs in einem Raster, je Album mit Quelle „Lokal“ oder „Spotify“.
-* Abgleich: Für jedes eigene Album wird bei Spotify gesucht. Daraus entstehen die Ansichten „Fehlt bei Spotify“ (deine Lücken-Füller) und „Doppelt“. Bei Dopplungen wird die eigene FLAC bevorzugt.
-* Voraussetzung: Spotify verlangt für die Anmeldung und das Abspielen eine **HTTPS-Adresse**. Dafür kommt ein kleiner Caddy-Server mit eigenem Zertifikat dazu; ein Spotify-Entwicklerzugang (kostenlos) ist nötig.
-
-## Dateien
-
-```
-docker-compose.yml   Navidrome + Webserver
-nginx.conf           liefert die Oberfläche aus und reicht /rest an Navidrome weiter
-.env.example         Vorlage für deine Einstellungen
-web/                 die Oberfläche (HTML, CSS, JavaScript, ohne Build-Schritt)
+```bash
+git clone https://github.com/tobyyy1969-collab/platten.git bulldogbeats
+cd bulldogbeats
+cp .env.example .env
+nano .env                 # FLAC_DIR und MP3_DIR eintragen, PUID/PGID mit "id -u" und "id -g" prüfen
+docker compose up -d --build
 ```
 
-## Screenshots
+Im Heimnetz läuft BulldogBeats dann unter `http://SERVER-IP:8484`. Das erste Einlesen läuft von selbst; bei 100.000 MP3s kann es eine Weile dauern. Den Fortschritt siehst du links unten.
 
-![Meine Alben](docs/screenshots/1-alben.png)
-![Sampler](docs/screenshots/2-sampler.png)
-![Interpret mit „Auf Samplern“](docs/screenshots/3-interpret.png)
-![Lyrics](docs/screenshots/4-lyrics.png)
+### Sichere Adresse über Tailscale (für iPhone und Spotify nötig)
+
+Einmalig auf dem Server:
+
+```bash
+sudo tailscale serve --bg 8484
+```
+
+Danach ist BulldogBeats überall, wo Tailscale an ist, unter `https://<servername>.<tailnet>.ts.net` erreichbar, mit gültigem Zertifikat. Voraussetzung: Im Tailscale-Admin unter DNS sind MagicDNS und „HTTPS Certificates“ eingeschaltet.
+
+### Mit NordVPN auf dem Mac (sichere Adresse im Heimnetz)
+
+NordVPN und Tailscale vertragen sich auf dem Mac nicht. Damit die https-Adresse zu Hause trotzdem geht, liefert ein kleiner Caddy-Dienst sie auch direkt im Heimnetz aus (Zertifikat kommt von Tailscale):
+
+1. In `.env` auf dem Server ergänzen: `COMPOSE_PROFILES=heimnetz`, `LAN_IP=<Server-IP>`, `TS_HOST=<servername>.<tailnet>.ts.net`, dann `docker compose up -d`.
+2. Auf dem Mac einmalig: `echo "<Server-IP> <servername>.<tailnet>.ts.net" | sudo tee -a /etc/hosts`
+3. Firefox braucht unter Systemeinstellungen → Datenschutz & Sicherheit → Lokales Netzwerk die Erlaubnis.
+
+Unterwegs gilt dann: NordVPN aus, Tailscale an.
+
+### Unterwegs ohne Tailscale (Tailscale Funnel, mit Passwort)
+
+Damit BulldogBeats überall geht, auch mit NordVPN und ohne Tailscale-App, stellt Tailscale Funnel die https-Adresse öffentlich ins Internet. Wer von außen kommt, gibt einmal je Gerät ein Passwort ein; im Heimnetz und über Tailscale bleibt es ohne.
+
+1. In `.env` auf dem Server: `ZUGANG_PASSWORT=<langes Passwort>`, dann `docker compose up -d`.
+2. Auf dem Server: `sudo tailscale funnel --bg 8484` (ersetzt `tailscale serve`; beim ersten Mal zeigt der Befehl einen Link, über den Funnel im Tailscale-Konto freigeschaltet wird).
+3. Prüfen: `tailscale funnel status` zeigt „Funnel on“. Die Adresse ist nach einigen Minuten aus dem Internet erreichbar.
+4. Auf dem Mac den Eintrag in `/etc/hosts` entfernen, sonst zeigt die Adresse unterwegs ins Heimnetz.
+
+Zurück auf nur privat: `sudo tailscale funnel --https=443 off` und danach wieder `sudo tailscale serve --bg 8484`.
+
+### Klang
+
+Unter „Klang“ (Mac: Seitenleiste, iPhone: Mehr) gibt es Lautstärkeangleich (ReplayGain aus den Tags; Titel ohne Angaben misst der Server selbst mit ffmpeg, Ergebnisse nur in der App-Datenbank) und Überblenden (2 bis 12 Sekunden, wahlweise nicht innerhalb eines Albums). Beides wirkt auf FLAC und MP3 am Mac. Auf dem iPhone lässt Safari das nicht zu, und Spotify-Titel spielt Spotify selbst ab.
+
+### Hörstatistik
+
+Unter „Hörstatistik“ (Mac: Seitenleiste, iPhone: Mehr) stehen die meistgespielten Lieder, Alben und Interpreten, lange nicht gehörte Alben und der Jahresrückblick. Ein Lied zählt nach 30 gehörten Sekunden, bei Titeln unter einer Minute nach der Hälfte. Gezählt wird, was in BulldogBeats läuft (FLAC, MP3 und Spotify), ab dem ersten Start dieser Version. Die Daten liegen nur in der App-Datenbank (`data/bulldogbeats.db`, Tabelle `plays`).
+
+### Aufräumliste
+
+Zeigt Alben ohne Cover, ohne Jahr, mögliche Duplikate (gleiches Album unter anderem Namen, Titel doppelt im Album) und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
+
+### Mitwirkende und Fassungen
+
+Albumseite, „+“ am Lied und „Über das Lied“ zeigen, wer beteiligt war (Musik, Text, Gesang, Instrumente, Produktion, Technik). Ein Klick auf einen Namen zeigt alles in der Sammlung, woran die Person mitgewirkt hat; die Seite *Mitwirkende* listet alle. Beim Lied stehen außerdem das Original und andere Fassungen. Quellen sind MusicBrainz und die Tags der Dateien (COMPOSER, LYRICIST, PRODUCER …). Der Server schlägt die ganze Sammlung nach und nach im Hintergrund nach (höchstens eine Anfrage pro Sekunde), gespeichert wird nur in der App-Datenbank.
+### Meine Änderungen und Sicherung
+
+Alles, was du in der App änderst, steht zusätzlich als lesbare Datei in `data/meine-aenderungen/`:
+
+```
+alben/<Ordner>.json        je Albumordner: Datei, Feld, alter Wert, neuer Wert, Datum
+                           (Tags aus dem Tag-Editor, Cover, Art, Kategorie, MusicBrainz-Übernahmen)
+app/kategorien.json        Kategorien angelegt, umbenannt, gelöscht
+app/spotify-alben.json     Art und Kategorie von Spotify-Alben
+cover/                     hochgeladene Cover (und das Cover davor, für „Rückgängig“)
+ausgangsstand/<Datum>.json Ist-Stand aller Tags beim ersten Start mit dem Protokoll
+einstellungen.json         Sortierung, Filter, Lautstärke, Klang, Farbschema, Bühne, Liedtext-Übersetzung
+```
+
+Dateien heißen dort so, wie sie im Musikordner liegen (`flac/Interpret/Album/01.flac`), unabhängig vom Server.
+
+Die Seite **Sicherung** (Mac: Seitenleiste, iPhone: Mehr) zeigt die letzte Sicherung, die letzte Cloud-Spiegelung
+(mit Fehlermeldung), die Größe und alle Änderungen mit „Rückgängig“. Dort gibt es auch **„Änderungen erneut anwenden“**:
+Wurde die Musik-SSD aus einer älteren Sicherung zurückgespielt, vergleicht BulldogBeats die Dateien mit dem Protokoll,
+zeigt die Abweichungen und schreibt erst nach „Ausgewählte in die Dateien schreiben“. Mit „Auch den Ausgangsstand
+einbeziehen“ kommen auch Änderungen von vor dem Protokoll zurück.
+
+Jede Nacht um 3:30 Uhr legt BulldogBeats ein Archiv in `data/backup/` an (Datenbank über die SQLite-Backup-Funktion
+plus `meine-aenderungen`). Die letzten 30 bleiben. Eigene und von MusicBrainz übernommene Cover liegen nur einmal in
+`data/backup/bilder/`. Danach kommt alles ein zweites Mal auf die Musikplatte in den Ordner `BulldogBeats-Sicherung`
+(nur mit `MUSIC_MODE=rw`, abschalten mit `BACKUP_KOPIE=aus`). So bleibt eine Sicherung übrig, wenn eine der beiden Platten
+ausfällt. Beschädigte Datenbanken werden erkannt und verdrängen keine älteren Stände. Ist die Cloud eingerichtet, werden danach `meine-aenderungen` und
+die Archive gespiegelt, nie Musik, `.env`, Passwörter oder Anmeldungen. Sind es über 1 GB, lädt BulldogBeats nichts
+hoch und warnt auf der Seite Sicherung. Einstellen in der `.env`: `BACKUP_TIME`, `BACKUP_KEEP`, `CLOUD_MAX_GB`.
+
+### Cloud-Sicherung einrichten (einmalig, rclone und Google Drive)
+
+rclone ist im BulldogBeats-Container schon enthalten. Die Anmeldung bei Google braucht einmal einen Browser,
+deshalb geht es zur Hälfte auf dem Mac.
+
+1. **Auf dem Mac** rclone installieren (Terminal): `sudo -v ; curl https://rclone.org/install.sh | sudo bash`
+   (oder mit Homebrew: `brew install rclone`).
+2. **Auf plexroon** die Einrichtung starten:
+   ```bash
+   ssh juergen@192.168.178.20
+   cd ~/bulldogbeats && git pull && docker compose up -d --build
+   docker compose exec bulldogbeats rclone config
+   ```
+   Antworten: `n` (neue Verbindung) → Name `gdrive` → Speicher `drive` (Google Drive) →
+   client_id und client_secret leer lassen (Enter) → scope `drive.file` (nur Dateien, die rclone selbst anlegt) →
+   service_account_file leer → „Edit advanced config?“ `n` → „Use web browser to automatically authenticate?“ **`n`**.
+3. rclone zeigt jetzt eine Zeile `rclone authorize "drive" "…"`. Diese Zeile **auf dem Mac** ins Terminal kopieren
+   und ausführen. Es öffnet sich der Browser: mit dem Google-Konto anmelden und erlauben. Im Mac-Terminal erscheint
+   ein langer Text zwischen `--->` und `<---End paste`.
+4. Diesen Text **auf plexroon** bei `config_token>` einfügen → „Configure this as a Shared Drive?“ `n` → `y` (Keep) → `q`.
+5. Prüfen: in der App unter Sicherung „Jetzt sichern“. Nach kurzer Zeit steht dort „Cloud-Spiegelung ✓“, und in
+   Google Drive gibt es den Ordner **BulldogBeats-Sicherung** mit `meine-aenderungen` und `backup`.
+
+Die Anmeldung liegt in `data/rclone/rclone.conf` auf dem Server. Sie wird nie gesichert oder hochgeladen.
+Mit NordVPN auf dem Mac kann Schritt 3 scheitern: dann NordVPN kurz ausschalten.
+
+## Umzug und Wiederherstellung
+
+So bekommt ein neuer Server (oder plexroon nach einer neuen Festplatte) Datenbank, Änderungen und Einstellungen
+aus der Cloud oder von der Musikplatte zurück. Läuft die App noch (gleicher Server, nur Daten zurückholen), genügen
+`docker compose stop bulldogbeats` und die Schritte 3 und 4.
+
+1. Docker installieren, BulldogBeats holen und einrichten wie oben unter „Installation auf dem Server“
+   (`git clone`, danach `git checkout claude/project-thread-x0skli`, solange BulldogBeats auf diesem Zweig lebt;
+   `.env` anlegen mit FLAC_DIR, MUSIC_MODE=rw usw.). Dann `mkdir -p data`, damit der Ordner dir gehört.
+   **Noch nicht starten.**
+2. Bild bauen und, falls die Cloud genutzt wird, sie wie oben einrichten, nur mit `run` statt `exec`, weil die App noch nicht läuft:
+   ```bash
+   docker compose build
+   docker compose run --rm --no-deps bulldogbeats rclone config
+   ```
+3. Wiederherstellen (holt die Archive aus der Cloud und von der Musikplatte, nimmt das neueste und ergänzt die neuesten
+   Änderungen aus der Cloud):
+   ```bash
+   docker compose run --rm --no-deps bulldogbeats python -m app.backup wiederherstellen
+   ```
+   Eine vorhandene Datenbank wird dabei nicht gelöscht, sondern in `bulldogbeats.db.vorher-<Zeit>` umbenannt.
+   Ein bestimmtes Archiv: `… python -m app.backup wiederherstellen /data/backup/bulldogbeats-sicherung-2026-12-07_0330.tar.gz`.
+4. Starten: `docker compose up -d`. Die Einstellungen (Sortierung, Lautstärke, Farbschema …) kommen mit der
+   Datenbank zurück, jedes Gerät übernimmt sie beim nächsten Öffnen. Spotify und Tidal musst du auf jedem Gerät neu
+   verbinden, diese Anmeldungen liegen absichtlich nur im Browser. Für die gespiegelten Playlists einmal „Server mit
+   Spotify verbinden“ drücken, auch diese Anmeldung ist nie in der Sicherung.
+5. Ist die Musik-SSD älter als die Sicherung: in der App unter Sicherung „Vorschau erstellen“, prüfen,
+   „Ausgewählte in die Dateien schreiben“.
+
+Ohne Cloud und ohne Musikplatte geht es auch: den Ordner `data/backup/` auf den neuen Server nach
+`~/bulldogbeats/data/backup/` kopieren und Schritt 3 ausführen. Das Archiv ist ein normales `.tar.gz`; darin liegen `bulldogbeats.db` und `meine-aenderungen/`.
+
+### Auf dem iPhone als App
+
+Die https-Adresse in Safari öffnen, Teilen-Knopf, „Zum Home-Bildschirm“.
+
+### Aktualisieren
+
+```bash
+git pull && docker compose up -d --build
+```
+
+## Eigene Titel in der Spotify-App (Spotify-Ordner)
+
+BulldogBeats legt eigene Titel auf Wunsch als **Kopie** (nie verschoben) in einen Ordner, den die
+Spotify-App am Mac als Quelle für „Lokale Dateien“ nutzt. So kommen sie in Spotify-Playlists und mit
+der heruntergeladenen Playlist aufs iPhone.
+
+1. Auf dem Server: `mkdir -p /mnt/musik/Spotify-Quelle`, in `.env` `SPOTIFY_QUELLE=/mnt/musik/Spotify-Quelle`.
+2. Freigabe für den Mac (falls der Ordner nicht schon anders erreichbar ist): `SAMBA_PASSWORT=…` in `.env`
+   und `spotifyquelle` zu `COMPOSE_PROFILES` hinzufügen (z. B. `COMPOSE_PROFILES=heimnetz,spotifyquelle`).
+3. `docker compose up -d --build`.
+4. Mac: Finder → Gehe zu → Mit Server verbinden → `smb://192.168.178.20/Spotify-Quelle`.
+   Spotify → Einstellungen → Lokale Dateien anzeigen → Quelle hinzufügen → diesen Ordner.
+5. In BulldogBeats: „+“ am Titel → „Für die Spotify-App bereitstellen“ (passiert auch automatisch beim
+   Hinzufügen eines eigenen Titels zu einer Playlist). Seite „Spotify-Ordner“ zeigt alles, Format FLAC oder MP3.
+
+## Playlists ordnen und spiegeln
+
+- **Ordner, Reihenfolge, Favoriten:** Auf der Seite *Playlists* Ordner anlegen (auch Unterordner), Playlists hineinziehen oder über „⋯“ verschieben, ★ heftet eine Playlist oben an. In der Seitenleiste lässt sich „Alle Playlists“ samt Ordnern auf- und zuklappen. Das alles gilt nur in BulldogBeats: Spotify gibt Ordner und Reihenfolge über seine Schnittstelle nicht heraus.
+- **Viele Playlists:** Suchfeld, Kachel- oder Listenansicht, Sortierung (eigene, A–Z, Z–A, wie in Spotify, Titelzahl, Ersteller), „Auswählen“ für mehrere Playlists auf einmal (verschieben, anheften, löschen; Umschalt-Klick wählt einen Bereich), Ordner als eigene Seite (Klick auf den Ordner in der Seitenleiste), „Ordnen …“ zum Auf-/Zuklappen aller Ordner und alphabetischen Ordnen, Ordner-Regeln (Namensteile, z. B. „80er“, sortieren neue Playlists automatisch ein).
+- **Löschen:** „⋯ → Löschen“ entfernt die Playlist auch in Spotify (wie in der Spotify-App). Unter *Zuletzt gelöscht* lässt sie sich 90 Tage lang zurückholen.
+- **Spiegel:** „↻ Playlist spiegeln“ legt eine eigene, private Spotify-Playlist an, die der Server jeden Morgen ab 6 Uhr auffrischt (Ersetzen, Sammeln oder einmal kopieren). Quellen: die Spotify-Charts eines Landes (Top 10–200, täglich oder wöchentlich, gelesen von der Fan-Seite kworb.net, weil Spotify seine eigenen Chart-Playlists für fremde Apps sperrt) oder der Link zur Playlist eines anderen Nutzers. Dafür verbindet man den Server einmal mit Spotify (Knopf im Spiegel-Fenster); die Anmeldung liegt in `data/bulldogbeats.db`.
+
+## Aufbau
+
+```
+backend/app/      Python (FastAPI): Einlesen, Datenbank (SQLite), Cover, Streaming
+web/              die App (HTML, CSS, JavaScript, ohne Build-Schritt)
+data/             Datenbank, Cover-Zwischenspeicher, meine-aenderungen/, backup/, rclone/ (entsteht beim Start)
+```
+
+Die Musikdateien werden nur geändert, wenn in der `.env` MUSIC_MODE=rw steht (Tag-Editor, Cover, „Änderungen erneut anwenden“, „Rückgängig“).
