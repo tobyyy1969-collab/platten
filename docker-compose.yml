@@ -29,6 +29,17 @@ services:
       - ./data:/data
       # Spotify-Quelle: hier legt die App Kopien (nie die Originale) eigener Titel ab.
       - ${SPOTIFY_QUELLE:-./ohne-spotify-quelle}:/spotify-quelle
+    # Zeigt in "docker ps", ob die App wirklich antwortet (healthy/unhealthy)
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/status', timeout=8)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # Protokolle begrenzen, damit sie die Platte des Servers nicht füllen
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
 
   # Optional: https://<server>.<tailnet>.ts.net auch direkt im Heimnetz (siehe README).
   # Einschalten mit COMPOSE_PROFILES=heimnetz in .env.

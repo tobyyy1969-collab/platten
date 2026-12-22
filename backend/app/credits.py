@@ -14,6 +14,7 @@ import re
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, HTTPException
 
@@ -174,13 +175,13 @@ def _main_artist(a: str | None) -> str:
 
 # ---------------------------------------------------------------- MusicBrainz
 
-def _release(rg: str, n: int) -> dict:
-    """Beteiligte und Kompositionen aller Titel eines Albums (zwei Anfragen je Album)."""
+def _release(rg: str, n: int, releases: list | None = None) -> dict:
+    """Beteiligte und Kompositionen aller Titel eines Albums (eine Anfrage, wenn die Veröffentlichungen bekannt sind)."""
     def build():
-        rel = mb.release_tracks(rg, n)
-        if not rel:
+        rid = mb.pick_release(rg, n, releases)
+        if not rid:
             return {"found": False}
-        d = mb._mb(f"release/{rel['id']}", inc=f"recordings+recording-level-rels+{RELS}".replace("+", " "), _timeout=45)
+        d = mb._mb(f"release/{rid}", inc=f"recordings+recording-level-rels+{RELS}".replace("+", " "), _timeout=45)
         songs = []
         for disc, m in enumerate(d.get("media") or [], 1):
             for t in m.get("tracks") or []:
@@ -192,7 +193,7 @@ def _release(rg: str, n: int) -> dict:
                           for c in t.get("artist-credit") or rec.get("artist-credit") or []]
                 songs.append({"disc": disc, "pos": t.get("position"), "title": t.get("title") or rec.get("title"),
                               "length": (t.get("length") or rec.get("length") or 0) / 1000 or None, "credit": credit, **_recording(rec)})
-        return {"found": True, "id": rel["id"], "people": _people(d.get("relations")), "songs": songs}
+        return {"found": True, "id": rid, "people": _people(d.get("relations")), "songs": songs}
     return mb._cached(f"relcred1|{rg}|{n}", build)
 
 
@@ -264,11 +265,10 @@ def _tracks(where: str, args: tuple) -> list[dict]:
     """Titel mit den Angaben, die die App zeigt (von MusicBrainz übernommene Titel eingerechnet)."""
     con = db.connect()
     rows = [dict(r) for r in con.execute(f"SELECT * FROM tracks WHERE {where}", args)]
-    over = {}
-    for aid in {r["album_id"] for r in rows}:
-        o = con.execute("SELECT data FROM album_mb WHERE album_id=?", (aid,)).fetchone()
-        if o:
-            over.update(json.loads(o[0]).get("tracks") or {})
+    over, ids = {}, {r["album_id"] for r in rows}
+    for aid, data in con.execute("SELECT album_id, data FROM album_mb"):
+        if aid in ids:
+            over.update(json.loads(data).get("tracks") or {})
     for r in rows:
         fix = over.get(str(r["id"]))
         if fix:
@@ -280,8 +280,13 @@ def _tracks(where: str, args: tuple) -> list[dict]:
 def _open(rows: list[dict]) -> list[dict]:
     """Titel, die noch nicht (oder vor langer Zeit) nachgeschlagen wurden oder seitdem umbenannt sind."""
     con, now, out = db.connect(), time.time(), []
+    if len(rows) > 200:  # ganze Sammlung: einmal alles lesen statt je Titel zu fragen
+        known = {m["path"]: m for m in con.execute("SELECT path, sig, recording, fetched FROM track_mb")}
+        look = known.get
+    else:
+        look = lambda p: con.execute("SELECT sig, recording, fetched FROM track_mb WHERE path=?", (p,)).fetchone()  # noqa: E731
     for r in rows:
-        m = con.execute("SELECT sig, recording, fetched FROM track_mb WHERE path=?", (r["path"],)).fetchone()
+        m = look(r["path"])
         if not m or m["sig"] != r["sig"] or now - m["fetched"] > (RETRY_HIT if m["recording"] else RETRY_MISS):
             out.append(r)
     return out
@@ -332,7 +337,7 @@ def sync_album(aid: str) -> str | None:
     info = mb.album(a["artist"], a["title"])
     if not info.get("found"):
         return info.get("error")
-    rel = _release(info["id"], a["track_count"])
+    rel = _release(info["id"], a["track_count"], info.get("releases"))
     if not rel.get("found"):
         return rel.get("error")
     hits = [(t, s, rel["people"]) for t in todo if (s := _match(t, rel["songs"], is_various(a["artist"])))]
@@ -365,54 +370,73 @@ def sync_tags(w) -> None:
 
 # ---------------------------------------------------------------- Hintergrund
 
+WORKERS = 3  # der Takt (eine Anfrage pro Sekunde) gilt trotzdem; so bleibt er auch bei langsamen Antworten voll
+
+
 def loop(start_delay: float = 300, pause: float = 1800) -> None:
     """Schlägt nach und nach die ganze Sammlung nach. Geöffnete Seiten haben bei MusicBrainz immer Vorrang."""
     time.sleep(start_delay)
     while True:
+        done = False
         try:
-            _pass()
+            done = _pass()
         except Exception as e:  # noqa: BLE001
             log.warning("Mitwirkende nachschlagen: %s", e)
         state["running"] = False
-        time.sleep(pause)
+        time.sleep(pause if done else 300)
 
 
-def _pass() -> None:
-    con = db.connect()
+def _pass() -> bool:
+    """Ein Durchgang. False, wenn MusicBrainz gestört war (dann bald weiter)."""
     todo = _open(_tracks("1=1", ()))
     state.update(running=True, done=0, total=len(todo))
     if not todo:
         state["last_pass"] = time.time()
-        return
+        return True
     log.info("Mitwirkende: %d Titel nachzuschlagen", len(todo))
-    fails = 0
+    lock, fails = threading.Lock(), 0
 
-    def step(fn, arg) -> bool:
+    def step(fn, arg) -> None:
         nonlocal fails
         try:
             err = fn(arg)
         except Exception as e:  # noqa: BLE001
             err = str(e)
             log.info("Mitwirkende: %s", e)
-        fails = fails + 1 if err else 0
-        return fails < 5  # MusicBrainz gestört: beim nächsten Durchgang weiter
+        with lock:
+            fails = fails + 1 if err else 0
+
+    def album(item) -> None:
+        aid, before = item
+        if fails >= 8:
+            return
+        step(sync_album, aid)
+        n = len(before) - len(_open(before))
+        with lock:
+            state["done"] += n
+
+    def track(t) -> None:
+        # Vor jedem Titel frisch prüfen: er kann inzwischen erledigt, umbenannt oder gelöscht sein
+        if fails >= 8:
+            return
+        now = _tracks("path=?", (t["path"],))
+        if not now or not _open(now):
+            return
+        step(sync_track, now[0])
+        with lock:
+            state["done"] += 1
 
     by_album: dict[str, list] = {}
     for t in todo:
         by_album.setdefault(t["album_id"], []).append(t)
-    for aid, before in by_album.items():
-        if not step(sync_album, aid):
-            return
-        state["done"] += len(before) - len(_open(before))
-    for t in todo:
-        # Vor jedem Titel frisch prüfen: er kann inzwischen erledigt, umbenannt oder gelöscht sein
-        now = _tracks("path=?", (t["path"],))
-        if not now or not _open(now):
-            continue
-        if not step(sync_track, now[0]):
-            return
-        state["done"] += 1
+    with ThreadPoolExecutor(WORKERS, thread_name_prefix="mb-credits") as pool:
+        list(pool.map(album, by_album.items()))
+        if fails < 8:
+            list(pool.map(track, todo))
+    if fails >= 8:
+        return False
     state["last_pass"] = time.time()
+    return True
 
 
 # ---------------------------------------------------------------- Ausgabe

@@ -121,6 +121,7 @@ def _http(method: str, url: str, *, form: dict | None = None, body=None, headers
 
 _tok_lock = threading.Lock()
 _KEY = "spotify_server"
+_blocked_until = 0.0  # Spotify hat eine längere Pause verlangt (429)
 
 
 def _load_token() -> dict | None:
@@ -172,11 +173,18 @@ def access_token(force: bool = False) -> str:
         return t["access"]
 
 
+def _blocked_msg() -> str:
+    return f"Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa {max(1, round((_blocked_until - time.time()) / 60))} Minuten geht es wieder."
+
+
 def sp(method: str, path: str, *, query: dict | None = None, body=None):
     """Spotify-Web-API mit der Server-Anmeldung. Wartet bei 429, versucht bei 5xx erneut."""
     url = path if path.startswith("http") else API + path
     if query:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode({k: v for k, v in query.items() if v is not None})
+    global _blocked_until
+    if time.time() < _blocked_until:
+        raise SpotifyError(_blocked_msg(), 429)
     was_401 = False
     for attempt in range(5):
         try:
@@ -190,7 +198,16 @@ def sp(method: str, path: str, *, query: dict | None = None, body=None):
         if st == 401 and attempt == 0:
             continue
         if st == 429:
-            time.sleep(min(60, int(hdr.get("Retry-After") or 3)))
+            quota = b"QUOTA_EXCEEDED" in (raw or b"")
+            try:
+                wait = int(hdr.get("Retry-After") or (600 if quota else 3))
+            except ValueError:
+                wait = 60
+            if wait > 60 or quota:
+                # Lange Sperre: nicht weiter anfragen, das verlängert sie nur
+                _blocked_until = time.time() + wait
+                raise SpotifyError(_blocked_msg(), 429)
+            time.sleep(wait)
             continue
         if st >= 500:
             time.sleep(3 * (attempt + 1))
@@ -580,10 +597,9 @@ def spotify_server():
 
 
 @router.post("/api/spotify-server")
-async def spotify_server_connect(request: Request):
+def spotify_server_connect(d: dict = Depends(_body)):
     """Die App hat eine zweite Spotify-Anmeldung nur für den Server gemacht und gibt den Code weiter.
     Der Server tauscht ihn selbst ein; so hat er eine eigene Anmeldung, unabhängig vom Browser."""
-    d = await _body(request)
     if not config.SPOTIFY_CLIENT_ID:
         raise HTTPException(400, "Keine Spotify-Client-ID eingetragen")
     try:
@@ -628,8 +644,7 @@ def _create_playlist(name: str, description: str) -> dict:
 
 
 @router.post("/api/mirrors")
-async def mirror_add(request: Request):
-    d = await _body(request)
+def mirror_add(d: dict = Depends(_body)):
     if not server_status()["connected"]:
         raise HTTPException(409, "Der Server ist noch nicht mit Spotify verbunden.")
     source = d.get("source")

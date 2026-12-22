@@ -1,7 +1,6 @@
 """BulldogBeats Server: Bibliothek, Cover, Streaming und die Oberfläche."""
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import logging
@@ -14,12 +13,13 @@ from pathlib import Path
 
 import anyio
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import access, config, credits, db, folders, loudness, lyrics, musicbrainz, playlists, scanner, spotifyquelle, stats, tagwrite
+from .body import json_body, raw_body
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bulldogbeats")
@@ -55,10 +55,22 @@ COVER_SIZES = (120, 300, 600, 1200)
 # ---------------------------------------------------------------- Start
 
 def _scan_loop() -> None:
-    scanner.scan()
-    while config.RESCAN_HOURS > 0:
-        time.sleep(config.RESCAN_HOURS * 3600)
+    while True:
         scanner.scan()
+        try:
+            _prepare_covers()
+        except Exception:
+            log.exception("Cover vorbereiten")
+        if config.RESCAN_HOURS <= 0:
+            return
+        time.sleep(config.RESCAN_HOURS * 3600)
+
+
+@app.on_event("startup")
+async def threads() -> None:
+    # Seiten, die auf MusicBrainz warten, belegen je einen Thread. Mit den üblichen 40 stand die ganze
+    # App, wenn man schnell durch viele Interpreten blätterte.
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 100
 
 
 @app.on_event("startup")
@@ -110,7 +122,12 @@ def _album_out(r, ov: dict | None = None, tag: dict | None = None) -> dict:
             "formats": (r["formats"] or "").split(",") if r["formats"] else [],
             "quality": r["quality"], "tracks": r["track_count"], "added": r["added"],
             "compilation": bool(r["compilation"]), "kind": r["kind"] or "solo",
-            "cover": bool(r["cover_path"] or r["cover_track"] or ov.get("cover")), "mb": bool(ov)}
+            "cover": bool(r["cover_path"] or r["cover_track"] or ov.get("cover")), "cv": _cover_v(r, ov), "mb": bool(ov)}
+
+
+def _cover_v(r, ov: dict) -> str:
+    """Stand des Covers. Er ändert sich nur, wenn sich das Bild ändert; so lange behalten Mac und iPhone es."""
+    return f"mb{int(ov.get('applied') or 0)}" if ov.get("cover") else r["cover_v"] or "0"
 
 
 @app.get("/api/status")
@@ -151,9 +168,8 @@ def folders_list(path: str = ""):
 
 
 @app.put("/api/folders")
-async def folders_put(request: Request):
+def folders_put(body: dict = Depends(json_body)):
     """Body: {"folders": ["ROON/Bulldogbeats", …]} – leer = wieder FLAC_DIR aus der .env."""
-    body = await request.json()
     if scanner.state["running"]:
         raise HTTPException(409, "Gerade wird die Musik eingelesen. Bitte gleich noch einmal versuchen.")
     try:
@@ -260,8 +276,7 @@ def categories():
 
 
 @app.post("/api/categories")
-async def category_add(request: Request):
-    b = await request.json()
+def category_add(b: dict = Depends(json_body)):
     name, parent = str(b.get("name") or "").strip()[:80], b.get("parent")
     if not name or parent not in KINDS:
         raise HTTPException(400, "Name und Art angeben")
@@ -272,8 +287,8 @@ async def category_add(request: Request):
 
 
 @app.put("/api/categories/{cid}")
-async def category_rename(cid: int, request: Request):
-    name = str((await request.json()).get("name") or "").strip()[:80]
+def category_rename(cid: int, b: dict = Depends(json_body)):
+    name = str(b.get("name") or "").strip()[:80]
     if not name:
         raise HTTPException(400, "Name fehlt")
     with db.writing() as w:
@@ -346,7 +361,7 @@ def _mb_plan(aid: str) -> dict:
         by_fmt.setdefault(r["format"], []).append(r)
     main = by_fmt.get((a["formats"] or "FLAC").split(",")[0]) or rows
     try:
-        rel = musicbrainz.release_tracks(info["id"], len(main))
+        rel = musicbrainz.release_tracks(info["id"], len(main), info.get("releases"))
     except Exception as e:
         log.warning("MusicBrainz-Titelliste %s: %s", aid, e)
         return {"found": False, "error": "MusicBrainz ist gerade nicht erreichbar. Bitte gleich noch einmal versuchen."}
@@ -437,9 +452,8 @@ def _writable(path: str) -> bool:
 
 
 @app.post("/api/tags")
-async def tags_write(request: Request):
+def tags_write(body: dict = Depends(json_body)):
     """Tags direkt in die Musikdateien schreiben. Body: {"tracks": {"<id>": {"title": …, …}}}"""
-    body = await request.json()
     wanted = {int(k): v for k, v in (body.get("tracks") or {}).items() if isinstance(v, dict)}
     if not wanted:
         raise HTTPException(400, "Keine Änderungen")
@@ -457,13 +471,13 @@ async def tags_write(request: Request):
     for tid, changes in wanted.items():
         r = rows[tid]
         try:
-            await anyio.to_thread.run_sync(tagwrite.write, r["path"], r["format"], changes)
+            tagwrite.write(r["path"], r["format"], changes)
             done.append(r["path"])
         except Exception as e:  # noqa: BLE001
             log.warning("Tags schreiben %s: %s", r["path"], e)
             errors.append(f"{os.path.basename(r['path'])}: {e}")
     if done:
-        await anyio.to_thread.run_sync(scanner.reread, done)
+        scanner.reread(done)
         # Titel/Jahr aus MusicBrainz würden die eigenen Änderungen überdecken: nur das Cover behalten
         old_albums = {r["album_id"] for r in rows.values()}
         with db.writing() as w:
@@ -496,7 +510,7 @@ _COVER_HOSTS = ("i.scdn.co", "mosaic.scdn.co", "resources.tidal.com", "coverarta
 
 
 @app.post("/api/album/{aid}/cover")
-async def cover_set(aid: str, request: Request, embed: bool = True):
+def cover_set(aid: str, request: Request, embed: bool = True, raw: bytes = Depends(raw_body)):
     """Eigenes Cover: als cover.jpg in den Albumordner legen und auf Wunsch in die Dateien einbetten.
     Body: das Bild selbst (image/*) oder JSON {"url": …} bzw. {"source": "mb"}."""
     con = db.connect()
@@ -506,10 +520,13 @@ async def cover_set(aid: str, request: Request, embed: bool = True):
     if not all(_writable(r["path"]) for r in rows):
         raise HTTPException(403, "Der Musikordner ist nur lesbar. Auf dem Server muss in der .env MUSIC_MODE=rw stehen.")
     if request.headers.get("content-type", "").startswith("application/json"):
-        body = await request.json()
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400, "Ungültige Anfrage")
         if body.get("source") == "mb":
-            p = await anyio.to_thread.run_sync(_mb_plan, aid)
-            raw = p.get("found") and await anyio.to_thread.run_sync(musicbrainz.download_cover, p["release"], p["rg"])
+            p = _mb_plan(aid)
+            raw = p.get("found") and musicbrainz.download_cover(p["release"], p["rg"])
             if not raw:
                 raise HTTPException(404, "Bei MusicBrainz gibt es für dieses Album kein Cover.")
         else:
@@ -517,14 +534,12 @@ async def cover_set(aid: str, request: Request, embed: bool = True):
             u = urlparse(str(body.get("url") or ""))
             if u.scheme != "https" or not (u.hostname or "").endswith(_COVER_HOSTS):
                 raise HTTPException(400, "Bildadresse nicht erlaubt")
-
-            def fetch():
-                req = urllib.request.Request(u.geturl(), headers={"User-Agent": "BulldogBeats/1.0"})
+            req = urllib.request.Request(u.geturl(), headers={"User-Agent": "BulldogBeats/1.0"})
+            try:
                 with urllib.request.urlopen(req, timeout=20) as r:
-                    return r.read(15_000_000)
-            raw = await anyio.to_thread.run_sync(fetch)
-    else:
-        raw = await request.body()
+                    raw = r.read(15_000_001)
+            except OSError:
+                raise HTTPException(502, "Das Bild ließ sich nicht laden. Bitte noch einmal versuchen.")
     if not raw or len(raw) > 15_000_000:
         raise HTTPException(400, "Kein Bild oder Bild zu groß")
     from PIL import Image
@@ -551,7 +566,7 @@ async def cover_set(aid: str, request: Request, embed: bool = True):
                     errors.append(f"{os.path.basename(r['path'])}: {e}")
         scanner.reread([r["path"] for r in rows])
         return errors
-    errors = await anyio.to_thread.run_sync(write_all)
+    errors = write_all()
     with db.writing() as w:
         m = w.execute("SELECT data FROM album_mb WHERE album_id=?", (aid,)).fetchone()
         if m:
@@ -636,11 +651,13 @@ def shared_get(key: str, days: float = 7):
 
 
 @app.put("/api/shared/{key:path}")
-async def shared_put(key: str, request: Request):
-    body = await request.body()
-    if len(body) > 2_000_000 or not key.startswith(("sp:", "td:")):
+def shared_put(key: str, body: bytes = Depends(raw_body)):
+    if len(body) > 10_000_000 or not key.startswith(("sp:", "td:")):
         raise HTTPException(400, "zu groß oder unbekannt")
-    json.loads(body)
+    try:
+        json.loads(body)
+    except ValueError:
+        raise HTTPException(400, "Ungültige Anfrage")
     with db.writing() as w:
         w.execute("INSERT OR REPLACE INTO shared_cache VALUES(?,?,?)", (key, body.decode("utf-8"), time.time()))
     return {"ok": True}
@@ -671,9 +688,8 @@ def playlist_local(pid: str):
 
 
 @app.post("/api/playlist-local/{pid}")
-async def playlist_local_add(pid: str, request: Request):
+def playlist_local_add(pid: str, b: dict = Depends(json_body)):
     """Body: {track: <id>, after: <Spotify-URI>|''|'$end', replace: <entry>?} – replace tauscht einen eigenen Eintrag."""
-    b = await request.json()
     con = db.connect()
     r = con.execute("SELECT path FROM tracks WHERE id=?", (int(b.get("track") or 0),)).fetchone()
     if not r:
@@ -690,8 +706,7 @@ async def playlist_local_add(pid: str, request: Request):
     # Gleich auch in den Spotify-Ordner kopieren, damit der Titel in der Spotify-App auftaucht.
     if spotifyquelle.enabled():
         try:
-            out["spotify_quelle"] = await anyio.to_thread.run_sync(
-                lambda: spotifyquelle.copy(int(b.get("track")), _cover_bytes))
+            out["spotify_quelle"] = spotifyquelle.copy(int(b.get("track")), _cover_bytes)
         except Exception as e:
             out["spotify_quelle"] = {"error": str(e)}
     return out
@@ -855,13 +870,18 @@ def _embedded_picture(path: str) -> bytes | None:
 
 
 @app.get("/api/cover/{aid}")
-def cover(aid: str, s: int = 300):
+def cover(aid: str, s: int = 300, v: str = ""):
     size = min(COVER_SIZES, key=lambda x: abs(x - s))
     con = db.connect()
-    a = con.execute("SELECT cover_path, cover_track FROM albums WHERE id=?", (aid,)).fetchone()
+    a = con.execute("SELECT cover_path, cover_track, cover_v FROM albums WHERE id=?", (aid,)).fetchone()
     if not a:
         raise HTTPException(404)
     ov = _mb_over(aid).get(aid) or {}
+    # Mit Versionsangabe (v) kann das Gerät das Bild für immer behalten: ein neues Bild hat eine neue Adresse
+    headers = {"Cache-Control": "public, max-age=31536000, immutable" if v else "public, max-age=604800"}
+    cached = config.DATA_DIR / "covers" / f"{aid}_{_cover_v(a, ov)}_{size}.jpg"
+    if cached.exists():  # ohne die Musikplatte anzufassen, die sonst erst anlaufen müsste
+        return FileResponse(cached, media_type="image/jpeg", headers=headers)
     mb_cover = config.DATA_DIR / "covers" / "mb" / f"{aid}.jpg"
     src = str(mb_cover) if ov.get("cover") and mb_cover.exists() else a["cover_path"]
     if not src and a["cover_track"]:
@@ -869,36 +889,65 @@ def cover(aid: str, s: int = 300):
         src = t["path"] if t else None
     if not src or not os.path.exists(src):
         raise HTTPException(404, "kein Cover")
-    key = hashlib.sha1(f"{src}|{os.path.getmtime(src)}|{size}".encode()).hexdigest()[:20]
-    cached = config.DATA_DIR / "covers" / f"{aid}_{key}.jpg"
-    headers = {"Cache-Control": "public, max-age=604800"}
-    if cached.exists():
-        return FileResponse(cached, media_type="image/jpeg", headers=headers)
-    data = open(src, "rb").read() if (a["cover_path"] or src == str(mb_cover)) else _embedded_picture(src)
+    data = Path(src).read_bytes() if (a["cover_path"] or src == str(mb_cover)) else _embedded_picture(src)
     if not data:
         raise HTTPException(404, "kein Cover")
     from PIL import Image
+    # Erst fertig schreiben, dann umbenennen: sonst bekommt ein zweites Gerät ein halbes Bild und behält es
+    tmp = cached.with_suffix(f".{threading.get_ident()}.teil")
     try:
         img = Image.open(io.BytesIO(data))
+        img.draft("RGB", (size * 2, size * 2))  # große JPEGs gleich verkleinert laden
         img = img.convert("RGB")
         img.thumbnail((size, size), Image.LANCZOS)
-        img.save(cached, "JPEG", quality=86, optimize=True)
+        img.save(tmp, "JPEG", quality=86, optimize=True)
+        os.replace(tmp, cached)
     except Exception:
+        tmp.unlink(missing_ok=True)
         raise HTTPException(404, "Cover nicht lesbar")
     return FileResponse(cached, media_type="image/jpeg", headers=headers)
 
 
+def _prepare_covers() -> None:
+    """Nach dem Einlesen: Vorschaubilder der Übersicht im Voraus rechnen und die von alten Covern löschen."""
+    ov = _mb_over()
+    rows = db.connect().execute("SELECT id, cover_path, cover_track, cover_v FROM albums").fetchall()
+    current = {r["id"]: _cover_v(r, ov.get(r["id"]) or {}) for r in rows}
+    if not current:
+        return
+    folder = config.DATA_DIR / "covers"
+    for f in folder.glob("*_*.jpg"):  # nur die berechneten Bilder; übernommene Cover liegen in covers/mb
+        aid, _, rest = f.name.partition("_")
+        if current.get(aid) != rest.rsplit("_", 1)[0]:
+            f.unlink(missing_ok=True)
+    for r in rows:
+        if scanner.state["running"]:
+            return
+        if not (r["cover_path"] or r["cover_track"] or (ov.get(r["id"]) or {}).get("cover")) \
+                or (folder / f"{r['id']}_{current[r['id']]}_300.jpg").exists():
+            continue
+        try:
+            cover(r["id"], 300)
+        except HTTPException:
+            pass
+        time.sleep(0.02)
+
+
 # ---------------------------------------------------------------- Streaming
+
+# Eigene Threads fürs Lesen der Musik, damit sie nie auf andere Anfragen wartet
+_STREAM_LIMIT = anyio.CapacityLimiter(24)
+
 
 async def _file_range(path: str, start: int, end: int, chunk: int = 256 * 1024):
     """Liest die Datei stückweise. Asynchron, damit ein langsamer oder pausierter
     Browser keinen Server-Thread blockiert (sonst hängt nach vielen Liedern die ganze App)."""
-    f = await anyio.to_thread.run_sync(open, path, "rb")
+    f = await anyio.to_thread.run_sync(open, path, "rb", limiter=_STREAM_LIMIT)
     try:
-        await anyio.to_thread.run_sync(f.seek, start)
+        await anyio.to_thread.run_sync(f.seek, start, limiter=_STREAM_LIMIT)
         left = end - start + 1
         while left > 0:
-            data = await anyio.to_thread.run_sync(f.read, min(chunk, left))
+            data = await anyio.to_thread.run_sync(f.read, min(chunk, left), limiter=_STREAM_LIMIT)
             if not data:
                 break
             left -= len(data)

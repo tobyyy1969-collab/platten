@@ -34,15 +34,16 @@ export function colorsFor(key) {
   return PALETTE[h % PALETTE.length];
 }
 
-let libVersion = '0';
-export const setVersion = (v) => { libVersion = v; };
+/** Stand des Covers je Album (vom Server). Ein Cover wird nur neu geladen, wenn sich das Bild selbst geändert hat. */
+let coverVersions = new Map();
+export const setCoverVersions = (albums) => { coverVersions = new Map(albums.map((a) => [a.id, a.cv])); };
 
 /** Bildadresse eines Albums: Spotify-Bild oder eigenes Cover vom Server ('' wenn keins). */
 export function coverSrc(album, size = 300) {
   if (album.image) return size > 300 && album.imageLarge ? album.imageLarge : album.image;
   const id = String(album.id || '');
   if (!id || id.includes(':') || album.cover === false) return '';
-  return `/api/cover/${encodeURIComponent(id)}?s=${size}&v=${encodeURIComponent(libVersion)}`;
+  return `/api/cover/${encodeURIComponent(id)}?s=${size}&v=${encodeURIComponent(coverVersions.get(id) || album.cv || 0)}`;
 }
 
 /** Cover als Farbfläche mit Titel; das echte Bild legt sich darüber, wenn es existiert. */
@@ -110,26 +111,84 @@ export function initials(name) {
 
 export const badges = (formats) => `<div class="badges">${(formats || []).map((f) => `<span class="badge ${esc(f)}">${esc(f)}</span>`).join('')}</div>`;
 
-/** Antwort von Spotify/Tidal merken: erst im Browser, dann auf dem Server (für alle Geräte), sonst neu holen. */
-export async function shared(key, days, fetcher, { local = true } = {}) {
-  const lk = 'bb.sc.' + key;
-  if (local) {
-    try { const hit = JSON.parse(localStorage.getItem(lk)); if (hit && Date.now() - hit.at < days * 864e5) return hit.v; } catch { /* egal */ }
-  }
+// Früher lagen diese Antworten im localStorage. Der fasst nur 5 MB: War er voll, ließen sich weder die
+// Spotify-Bibliothek noch die Anmeldung speichern, und die App fragte Spotify jede Minute von vorn ab.
+try { for (const k of Object.keys(localStorage)) if (k.startsWith('bb.sc.')) localStorage.removeItem(k); } catch { /* privat */ }
+const sharedMem = new Map(); // Schlüssel → { at, v } bzw. laufende Abfrage { p }
+const SHARED_MAX = 300;
+
+/** Auf dem Server gemerkte Antwort (für alle Geräte) oder undefined. */
+export async function sharedGet(key, days) {
   try {
-    const r = await fetch(`/api/shared/${encodeURIComponent(key)}?days=${days}`);
-    if (r.ok) { const v = await r.json(); if (local) try { localStorage.setItem(lk, JSON.stringify({ at: Date.now(), v })); } catch { /* voll */ } return v; }
-  } catch { /* Server nicht erreichbar: direkt fragen */ }
-  const v = await fetcher();
-  if (local) try { localStorage.setItem(lk, JSON.stringify({ at: Date.now(), v })); } catch { /* voll */ }
-  fetch(`/api/shared/${encodeURIComponent(key)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(v) }).catch(() => {});
-  return v;
+    const r = await fetch(`/api/shared/${encodeURIComponent(key)}?days=${days}`, { signal: timeout(10) });
+    return r.ok ? await r.json() : undefined;
+  } catch { return undefined; }
+}
+export const sharedPut = (key, v) => fetch(`/api/shared/${encodeURIComponent(key)}`,
+  { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(v) }).catch(() => {});
+
+/** Antwort von Spotify/Tidal merken: erst in der offenen App, dann auf dem Server (für alle Geräte), sonst neu holen. */
+export async function shared(key, days, fetcher, { local = true } = {}) {
+  const hit = sharedMem.get(key);
+  if (hit?.p) return hit.p; // dieselbe Frage läuft schon
+  if (local && hit && Date.now() - hit.at < days * 864e5) return hit.v;
+  const p = (async () => {
+    let v = await sharedGet(key, days);
+    if (v === undefined) { v = await fetcher(); sharedPut(key, v); }
+    return v;
+  })();
+  sharedMem.set(key, { p });
+  try {
+    const v = await p;
+    sharedMem.delete(key);
+    if (local) sharedMem.set(key, { at: Date.now(), v });
+    if (sharedMem.size > SHARED_MAX) for (const [k, e] of sharedMem) { if (!e.p) { sharedMem.delete(k); break; } }
+    return v;
+  } catch (e) { sharedMem.delete(key); throw e; }
 }
 
-async function get(url) {
-  const r = await fetch(url);
+/** Abbruch nach `sec` Sekunden, damit eine tote Verbindung (z. B. NordVPN) die App nicht endlos warten lässt. */
+function timeout(sec) {
+  const c = new AbortController();
+  setTimeout(() => c.abort(), sec * 1000);
+  return c.signal;
+}
+
+async function get(url, sec = 180) {
+  let r;
+  try { r = await fetch(url, { signal: timeout(sec) }); }
+  catch (e) { throw new Error(e.name === 'AbortError' ? 'Der Server antwortet nicht.' : 'Keine Verbindung zum Server.'); }
   if (!r.ok) throw new Error(`${r.status} ${url}`);
   return r.json();
+}
+
+// Nachschlagen im Internet (MusicBrainz, Liedtexte) kann lange dauern, und Browser halten über die einfache
+// Adresse nur 6 Verbindungen zum Server offen. Höchstens 3 davon dürfen auf solche Antworten warten, sonst
+// wartet auch das nächste Lied. Die neueste Frage kommt zuerst dran, dieselbe Frage läuft nur einmal.
+const slowRunning = new Map(), slowQueue = [];
+let slowActive = 0;
+function slowNext() {
+  while (slowActive < 3 && slowQueue.length) {
+    const job = slowQueue.pop();
+    slowActive++;
+    get(job.url).then(job.ok, job.fail).finally(() => { slowActive--; slowRunning.delete(job.url); slowNext(); });
+  }
+}
+function slow(url) {
+  if (!slowRunning.has(url)) {
+    slowRunning.set(url, new Promise((ok, fail) => { slowQueue.push({ url, ok, fail }); }));
+    slowNext();
+  }
+  return slowRunning.get(url);
+}
+
+/** Angaben zum Interpreten; Gefundenes bleibt, solange die App offen ist (jedes Lied fragt danach). */
+const artistInfos = new Map();
+async function artistInfo(name) {
+  if (artistInfos.has(name)) return artistInfos.get(name);
+  const d = await slow(`/api/info/artist?name=${encodeURIComponent(name)}`);
+  if (d.found) { artistInfos.set(name, d); if (artistInfos.size > 100) artistInfos.delete(artistInfos.keys().next().value); }
+  return d;
 }
 
 async function send(method, url, body) {
@@ -140,28 +199,28 @@ async function send(method, url, body) {
 }
 
 export const api = {
-  status: () => get('/api/status'),
-  albums: () => get('/api/albums'),
+  status: () => get('/api/status', 10),
+  albums: () => get('/api/albums', 30),
   album: (id) => get(`/api/album/${encodeURIComponent(id)}`),
   artist: (name) => get(`/api/artist?name=${encodeURIComponent(name)}`),
   search: (q) => get(`/api/search?q=${encodeURIComponent(q)}`),
   folders: () => get('/api/folders'),
   folderList: (path) => get(`/api/folders/list?path=${encodeURIComponent(path || '')}`),
   saveFolders: (folders) => fetch('/api/folders', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folders }) }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
-  albumCredits: (id) => get(`/api/album/${encodeURIComponent(id)}/credits`),
-  song: (p) => get(`/api/song?${new URLSearchParams(p)}`),
-  work: (id) => get(`/api/work/${encodeURIComponent(id)}`),
+  albumCredits: (id) => slow(`/api/album/${encodeURIComponent(id)}/credits`),
+  song: (p) => slow(`/api/song?${new URLSearchParams(p)}`),
+  work: (id) => slow(`/api/work/${encodeURIComponent(id)}`),
   person: (name, mbid) => get(`/api/person?${new URLSearchParams({ name, ...(mbid ? { mbid } : {}) })}`),
   people: (p) => get(`/api/people?${new URLSearchParams(p)}`),
   scan: (full = false) => fetch(`/api/scan?full=${full}`, { method: 'POST' }).then((r) => r.json()),
   streamUrl: (id) => `/api/stream/${id}`,
-  kinds: () => get('/api/kinds'),
-  artistInfo: (name) => get(`/api/info/artist?name=${encodeURIComponent(name)}`),
+  kinds: () => get('/api/kinds', 15),
+  artistInfo,
   mbPreview: (id, fixes) => get(`/api/album/${encodeURIComponent(id)}/mb${fixes ? '?fixes=1' : ''}`),
   mbApply: (id, coverOnly) => fetch(`/api/album/${encodeURIComponent(id)}/mb${coverOnly ? '?titles=false&year=false' : ''}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   mbUndo: (id) => fetch(`/api/album/${encodeURIComponent(id)}/mb`, { method: 'DELETE' }).then((r) => r.json()),
-  albumInfo: (artist, title) => get(`/api/info/album?${new URLSearchParams({ artist, title })}`),
-  categories: () => get('/api/categories'),
+  albumInfo: (artist, title) => slow(`/api/info/album?${new URLSearchParams({ artist, title })}`),
+  categories: () => get('/api/categories', 15),
   addCategory: (name, parent) => fetch('/api/categories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parent }) }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   renameCategory: (id, name) => fetch(`/api/categories/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   deleteCategory: (id) => fetch(`/api/categories/${id}`, { method: 'DELETE' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
@@ -176,7 +235,7 @@ export const api = {
   setTagged: (id, done) => fetch(`/api/album/${encodeURIComponent(id)}/tagged?done=${!!done}`, { method: 'PUT' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
   writeTags: (tracks, mark = true) => fetch('/api/tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tracks, mark }) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
-  lyrics: (p) => get(`/api/lyrics?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== '' && v != null))}`),
+  lyrics: (p) => slow(`/api/lyrics?${new URLSearchParams(Object.entries(p).filter(([, v]) => v !== '' && v != null))}`),
   plLocal: (pid) => get(`/api/playlist-local/${encodeURIComponent(pid)}`),
   plLocalAdd: (pid, body) => fetch(`/api/playlist-local/${encodeURIComponent(pid)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     .then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
@@ -201,7 +260,7 @@ export const api = {
   mirrorRun: (id) => send('POST', `/api/mirrors/${id}/run`),
   mirrorPut: (id, body) => send('PUT', `/api/mirrors/${id}`, body),
   mirrorDel: (id) => send('DELETE', `/api/mirrors/${id}`),
-  lyricsDe: (artist, title) => get(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),
+  lyricsDe: (artist, title) => slow(`/api/lyrics/de?${new URLSearchParams({ artist, title })}`),
 };
 
 export const store = {

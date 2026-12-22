@@ -2,7 +2,7 @@
 
 Alles landet nur in der App-Datenbank (Tabelle `mb_cache`), nie in den
 Musikdateien. Jede Anfrage wird zwischengespeichert: gefundene Daten 30 Tage,
-nicht gefundene 7 Tage. MusicBrainz erlaubt höchstens eine Anfrage pro Sekunde.
+nicht gefundene 7 Tage. MusicBrainz erlaubt im Schnitt eine Anfrage pro Sekunde.
 """
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ import os
 import re
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
 
 from . import db
 from .scanner import norm
@@ -30,11 +32,8 @@ WIKIPEDIA = os.environ.get("WIKIPEDIA_URL", "https://{lang}.wikipedia.org")
 UA = "BulldogBeats/1.0"
 FRESH, RETRY = 30 * 86400, 7 * 86400
 
-_mb_lock = threading.Lock()
-_mb_last = 0.0
 _key_locks: dict[str, threading.Lock] = {}
 _key_locks_guard = threading.Lock()
-_fg_waiting = 0  # Anfragen von geöffneten Seiten, die gerade auf MusicBrainz warten
 _refreshing: set[str] = set()
 prefetch_state = {"running": False, "done": 0, "total": 0, "last_pass": None}
 
@@ -43,53 +42,97 @@ def _background() -> bool:
     return threading.current_thread().name.startswith("mb-")
 
 
+_http = requests.Session()  # hält Verbindungen offen (spart je Anfrage den TLS-Aufbau) und lädt komprimiert
+_http.headers.update({"User-Agent": UA, "Accept": "application/json"})
+_http.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16))
+
+
 def _get(url: str, params: dict | None = None, timeout: float = 15):
-    if params:
-        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    r = _http.get(url, params=params, timeout=(8, timeout))
+    r.raise_for_status()
+    return r.json()
+
+
+class _Pace:
+    """Taktgeber für MusicBrainz: im Schnitt eine Anfrage pro Sekunde, gemessen von Start zu Start.
+
+    Gewartet wird nur auf den nächsten Startplatz, nicht auf die Antwort der vorigen Anfrage; langsame
+    Antworten bremsen die Reihe also nicht. Geöffnete Seiten kommen immer vor dem Hintergrund dran."""
+
+    GAP = 1.05
+    MAX_OPEN = 4  # höchstens so viele Anfragen gleichzeitig unterwegs
+
+    def __init__(self):
+        self._cv = threading.Condition()
+        self._next = 0.0
+        self._fg = 0
+        self._open = 0
+
+    def enter(self, bg: bool, deadline: float | None = None) -> None:
+        with self._cv:
+            if not bg:
+                self._fg += 1
+            try:
+                while True:
+                    now = time.monotonic()
+                    if deadline and now >= deadline:
+                        raise TimeoutError("MusicBrainz ist gerade zu langsam")
+                    wait = self._next - now
+                    if wait <= 0 and self._open < self.MAX_OPEN and not (bg and self._fg):
+                        self._next = now + self.GAP
+                        self._open += 1
+                        return
+                    self._cv.wait(max(0.02, min(wait if wait > 0 else 0.5, 0.5)))
+            finally:
+                if not bg:
+                    self._fg -= 1
+                    self._cv.notify_all()
+
+    def leave(self) -> None:
+        with self._cv:
+            self._open -= 1
+            self._cv.notify_all()
+
+    def slow_down(self, seconds: float) -> None:
+        with self._cv:
+            self._next = max(self._next, time.monotonic() + seconds)
+
+
+_pace = _Pace()
+FG_LIMIT = 25  # so lange wartet eine geöffnete Seite höchstens (Sekunden)
 
 
 def _mb(path: str, **params):
-    """MusicBrainz-Anfrage mit höchstens einer Anfrage pro Sekunde."""
-    global _mb_last, _fg_waiting
+    """MusicBrainz-Anfrage im erlaubten Takt, mit Wiederholung bei Überlastung."""
+    timeout = params.pop("_timeout", 15)  # Alben mit allen Beteiligten brauchen länger
     params["fmt"] = "json"
     bg = _background()
-    if bg:
-        # Vorladen im Hintergrund lässt geöffnete Seiten immer vor
-        while _fg_waiting > 0:
-            time.sleep(0.3)
-    else:
-        _fg_waiting += 1
-    try:
-        return _mb_locked(path, params)
-    finally:
-        if not bg:
-            _fg_waiting -= 1
-
-
-def _mb_locked(path: str, params: dict):
-    global _mb_last
-    timeout = params.pop("_timeout", 15)  # Alben mit allen Beteiligten brauchen länger
-    with _mb_lock:
-        for attempt in range(5):
-            wait = 1.1 - (time.time() - _mb_last)
-            if wait > 0:
-                time.sleep(wait)
+    deadline = None if bg else time.monotonic() + FG_LIMIT
+    for attempt in range(12):
+        _pace.enter(bg, deadline)
+        try:
+            return _get(f"{MB}/{path}", params, timeout)
+        except requests.HTTPError as e:
+            code = e.response.status_code
+            if code not in (429, 502, 503, 504) or attempt == 11:
+                raise
+            head = e.response.headers
             try:
-                return _get(f"{MB}/{path}", params, timeout)
-            except urllib.error.HTTPError as e:
-                # 503 = MusicBrainz ist ausgelastet oder bremst: kurz warten und noch einmal
-                if e.code not in (429, 502, 503, 504) or attempt == 4:
-                    raise
-                try:
-                    pause = float(e.headers.get("Retry-After") or 0)
-                except ValueError:
-                    pause = 0
-                time.sleep(max(pause, 1.5 * (attempt + 1)))
-            finally:
-                _mb_last = time.time()
+                pause = min(30.0, float(head.get("Retry-After") or 1))
+            except ValueError:
+                pause = 1.0
+            if code in (429, 503) and head.get("X-RateLimit-Zone", "global") != "global":
+                # Wir selbst waren zu schnell: alle Anfragen kurz anhalten
+                _pace.slow_down(max(pause, 2.0))
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt >= 2:
+                raise
+            pause = 1.0
+        finally:
+            _pace.leave()
+        # MusicBrainz insgesamt überlastet ("global"): trifft Anfragen zufällig, bald noch einmal versuchen.
+        # Ohne die Reihe zu blockieren: andere Anfragen laufen in dieser Zeit weiter.
+        time.sleep(pause + (min(3, 0.5 * attempt) if bg else 0))
 
 
 # ---------------------------------------------------------------- Zwischenspeicher
@@ -195,6 +238,20 @@ def _wiki_intro(lang: str, title: str) -> dict | None:
             "image": (page.get("original") or {}).get("source")}
 
 
+def _bio(relations: list) -> dict | None:
+    wiki = _wiki_titles(relations)
+    for lang in ("de", "en"):
+        if lang in wiki:
+            try:
+                bio = _wiki_intro(lang, wiki[lang])
+            except Exception as e:
+                log.info("Wikipedia %s/%s: %s", lang, wiki[lang], e)
+                continue
+            if bio:
+                return bio
+    return None
+
+
 def _similar(mbid: str) -> list[dict]:
     try:
         d = _get(LB_SIMILAR, {"artist_mbids": mbid, "algorithm": LB_ALGO})
@@ -243,23 +300,18 @@ def artist(name: str, titles: list[str] | None = None) -> dict:
         a = _pick_artist(name, titles or [])
         if not a:
             return {"found": False}
-        full = _mb(f"artist/{a['id']}", inc="url-rels+genres")
-        wiki = _wiki_titles(full.get("relations"))
-        bio = None
-        for lang in ("de", "en"):
-            if lang in wiki:
-                try:
-                    bio = _wiki_intro(lang, wiki[lang])
-                except Exception as e:
-                    log.info("Wikipedia %s/%s: %s", lang, wiki[lang], e)
-                if bio:
-                    break
+        full = _mb(f"artist/{a['id']}", inc="url-rels genres")
+        # Wikipedia, ListenBrainz und MusicBrainz sind verschiedene Server: gleichzeitig fragen
+        with ThreadPoolExecutor(3, thread_name_prefix="mb-teil" if _background() else "seite-teil") as pool:
+            f_bio, f_sim = pool.submit(_bio, full.get("relations")), pool.submit(_similar, a["id"])
+            f_disco = pool.submit(_discography, a["id"])
+            bio, similar, disco = f_bio.result(), f_sim.result(), f_disco.result()
         life = full.get("life-span") or {}
         return {"found": True, "mbid": a["id"], "name": full.get("name"), "type": full.get("type"),
                 "country": full.get("country"), "area": (full.get("area") or {}).get("name"),
                 "begin": life.get("begin"), "end": life.get("end"), "disambiguation": full.get("disambiguation"),
                 "genres": [g["name"] for g in sorted(full.get("genres") or [], key=lambda g: -g.get("count", 0))][:6],
-                "bio": bio, "similar": _similar(a["id"]), "discography": _discography(a["id"])}
+                "bio": bio, "similar": similar, "discography": disco}
     return _cached("artist|" + norm(name), build)
 
 
@@ -268,20 +320,35 @@ def artist(name: str, titles: list[str] | None = None) -> dict:
 CAA = os.environ.get("COVERART_URL", "https://coverartarchive.org").rstrip("/")
 
 
-def release_tracks(rg_id: str, n_tracks: int) -> dict | None:
-    """Die Veröffentlichung einer Album-Gruppe, deren Titelzahl zur eigenen Datei-Sammlung passt."""
-    rels = _mb("release", **{"release-group": rg_id}, inc="recordings+artist-credits+media", limit=50).get("releases", [])
-    if not rels:
+def _releases(rg_id: str) -> tuple[list[dict], str | None]:
+    """Alle Veröffentlichungen einer Album-Gruppe in Kurzform und das Label der ältesten.
+
+    Ohne Titellisten: mit ihnen kürzt MusicBrainz die Antwort (bei "Abbey Road" kamen nur 28 von 75)."""
+    rels = _mb("release", **{"release-group": rg_id}, inc="labels media", limit=100).get("releases", [])
+    label = None
+    for r in sorted(rels, key=lambda r: r.get("date") or "9999"):
+        label = next((li["label"]["name"] for li in r.get("label-info") or [] if li.get("label")), None)
+        if label:
+            break
+    return [{"id": r["id"], "date": r.get("date"), "status": r.get("status"),
+             "tracks": sum(m.get("track-count") or 0 for m in r.get("media") or []),
+             "front": bool((r.get("cover-art-archive") or {}).get("front"))} for r in rels], label
+
+
+def pick_release(rg_id: str, n_tracks: int, releases: list[dict] | None = None) -> str | None:
+    """Kennung der Veröffentlichung, deren Titelzahl am besten zur eigenen Datei-Sammlung passt."""
+    rels = releases or _releases(rg_id)[0]
+    best = min(rels, default=None, key=lambda r: (r["tracks"] != n_tracks, r["status"] not in (None, "Official"),
+                                                  not r["front"], abs(r["tracks"] - n_tracks), r["date"] or "9999"))
+    return best and best["id"]
+
+
+def release_tracks(rg_id: str, n_tracks: int, releases: list[dict] | None = None) -> dict | None:
+    """Die passende Veröffentlichung einer Album-Gruppe mit ihren Titeln."""
+    rid = pick_release(rg_id, n_tracks, releases)
+    if not rid:
         return None
-
-    def count(r):
-        return sum(len(m.get("tracks") or []) for m in r.get("media") or [])
-
-    def key(r):
-        caa = r.get("cover-art-archive") or {}
-        return (count(r) != n_tracks, r.get("status") not in (None, "Official"), not caa.get("front"),
-                abs(count(r) - n_tracks), r.get("date") or "9999")
-    r = sorted(rels, key=key)[0]
+    r = _mb(f"release/{rid}", inc="recordings artist-credits", _timeout=30)
     tracks = []
     for disc, m in enumerate(r.get("media") or [], 1):
         for t in m.get("tracks") or []:
@@ -466,20 +533,14 @@ def album(artist_name: str, title: str) -> dict:
         g, fuzzy = _find_release_group(artist_name, title)
         if not g:
             return {"found": False}
-        label = None
+        releases, label = [], None
         try:
-            rels = _mb("release", **{"release-group": g["id"]}, inc="labels", limit=25).get("releases", [])
-            rels.sort(key=lambda r: r.get("date") or "9999")
-            for r in rels:
-                names = [li["label"]["name"] for li in r.get("label-info") or [] if li.get("label")]
-                if names:
-                    label = names[0]
-                    break
+            releases, label = _releases(g["id"])
         except Exception as e:
             log.info("Label für %s: %s", title, e)
         return {"found": True, "id": g["id"], "title": g.get("title"), "date": g.get("first-release-date"),
                 "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
-                "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
+                "releases": releases, "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
     key = album_key(artist_name, title)
     _carry_over(key, f"album2|{norm(artist_name)}|{norm(title)}")
     return _cached(key, build)
@@ -529,16 +590,19 @@ def prefetch_loop(start_delay: float = float(os.environ.get("MB_PREFETCH_DELAY",
                 _carry_over(album_key(a, t), f"album2|{norm(a)}|{norm(t)}")
             todo = [(k, fn) for k, fn in jobs if not _fresh(k)]
             prefetch_state.update(running=True, done=0, total=len(todo))
+            failed = 0
             log.info("MusicBrainz vorladen: %d von %d Einträgen fehlen oder sind veraltet", len(todo), len(jobs))
             for k, fn in todo:
                 try:
-                    fn()
+                    failed += bool(fn().get("error"))
                 except Exception as e:
+                    failed += 1
                     log.info("Vorladen %s: %s", k, e)
                 prefetch_state["done"] += 1
-                time.sleep(0.5)
             prefetch_state.update(running=False, last_pass=time.time())
         except Exception as e:
             log.warning("MusicBrainz vorladen: %s", e)
             prefetch_state["running"] = False
-        time.sleep(pause_hours * 3600)
+            failed = 1
+        # War MusicBrainz zwischendurch gestört, das Fehlende bald nachholen statt erst in sechs Stunden
+        time.sleep(900 if failed else pause_hours * 3600)

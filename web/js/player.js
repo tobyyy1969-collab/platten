@@ -192,14 +192,34 @@ export class Player extends EventTarget {
 
   startPolling() {
     this.stopPolling();
-    this.spTimer = setInterval(() => this.pollSpotify(), spotify.playbackMode() === 'connect' ? 2000 : 1000);
+    this.spPolled = 0;
+    this.spTimer = setInterval(() => this.tickSpotify(), 1000);
   }
   stopPolling() { clearInterval(this.spTimer); this.spTimer = null; }
 
+  /** Am iPhone (Spotify Connect) kostet jeder Blick auf den Stand eine Anfrage bei Spotify: nur alle 5 Sekunden
+   *  und kurz vor dem Titelende fragen, dazwischen die Zeit selbst weiterzählen. */
+  tickSpotify() {
+    const now = Date.now();
+    if (spotify.playbackMode() === 'connect') {
+      const { pos, dur, paused } = this.sp;
+      const settled = this.spSettled === this.current;
+      const every = !settled || (dur && dur - pos < 8) ? 2000 : 5000;
+      if (now - this.spPolled < every - 100) {
+        if (settled && !paused) { this.sp.pos = Math.min(pos + 1, dur || pos + 1); this.dispatchEvent(new Event('time')); }
+        return;
+      }
+    }
+    this.spPolled = now;
+    this.pollSpotify();
+  }
+
   async pollSpotify(fromEvent) {
     if (this.engine !== 'spotify') return;
+    const track = this.current;
     const s = await spotify.position().catch(() => null);
-    if (!s) return;
+    if (!s || this.engine !== 'spotify' || this.current !== track) return; // inzwischen anderer Titel
+    if (s.uri === track?.uri && s.dur) this.spSettled = track; // Spotify spielt wirklich diesen Titel
     const wasPaused = this.sp.paused;
     this.sp = { pos: s.pos, dur: s.dur, paused: s.paused };
     this.dispatchEvent(new Event('time'));

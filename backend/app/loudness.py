@@ -74,9 +74,16 @@ def loop(start_delay: float = float(os.environ.get("LOUDNESS_DELAY", "180"))) ->
                 time.sleep(600)
                 continue
             state["running"] = True
+            missing = 0
             for r in todo:
                 if scanner.state["running"]:
                     break
+                if not os.path.exists(r["path"]):
+                    # Festplatte weg oder Datei gerade gelöscht: nicht als "nicht messbar" merken
+                    missing += 1
+                    if missing >= 3:
+                        break
+                    continue
                 state["current"] = os.path.basename(r["path"])
                 lufs = peak = err = None
                 try:
@@ -94,6 +101,9 @@ def loop(start_delay: float = float(os.environ.get("LOUDNESS_DELAY", "180"))) ->
                               (r["path"], r["mtime"], lufs, peak, err, time.time()))
                 state["done"] += 1
                 state["pending"] = max(0, state["pending"] - 1)
+            if missing >= 3 or missing == len(todo):
+                state.update(running=False, current=None)
+                time.sleep(600)
         except Exception:  # pragma: no cover - nur Protokoll
             log.exception("Lautheitsmessung")
             time.sleep(300)

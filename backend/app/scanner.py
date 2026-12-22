@@ -34,7 +34,7 @@ _EDITION = re.compile(r"\s*[\(\[][^\)\]]*(remaster|deluxe|edition|bonus|expanded
 _LEADING_NUM = re.compile(r"^\s*\d{1,3}\s*[-._)]\s*")
 _VA_PREFIX = re.compile(r"^\s*(va|v\.\s*a\.?|various( artists)?|verschiedene( interpreten)?|diverse|sampler)\s*[-–:]\s*", re.I)
 # Bei Änderungen an der Album-Bildung erhöhen: dann wird beim nächsten Start neu zusammengestellt.
-GROUPING_VERSION = "7"
+GROUPING_VERSION = "8"  # 8: Stand des Covers (cover_v)
 # Bei neuen Tag-Feldern erhöhen: dann werden alle Dateien einmal neu gelesen.
 TAGS_VERSION = "3"  # 2: ReplayGain, 3: Mitwirkende
 # "Kuschel Jazz 2003 CD 1", "Modern Rock Disc 2", "Album (CD2)"
@@ -235,8 +235,9 @@ def _fallbacks(tags: dict, path: str) -> dict:
 
 # ---------------------------------------------------------------- Einlesen
 
-def _walk(root: Path):
-    for dirpath, dirnames, filenames in os.walk(root):
+def _walk(root: Path, failed: list[str]):
+    """Alle Musikdateien. Ordner, die sich nicht lesen lassen (Platte weg, Wackelkontakt), kommen in `failed`."""
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: failed.append(str(e.filename).rstrip("/") + "/")):
         dirnames[:] = [d for d in dirnames if not d.startswith((".", "@", "#"))]
         for fn in filenames:
             if fn.startswith("._"):  # macOS-Begleitdateien
@@ -244,6 +245,15 @@ def _walk(root: Path):
             fmt = config.AUDIO_EXT.get(os.path.splitext(fn)[1].lower())
             if fmt:
                 yield os.path.join(dirpath, fn), dirpath, fmt
+
+
+def _readable(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            f.read(4096)
+        return True
+    except OSError:
+        return False
 
 
 COLS = ["path", "dir", "mtime", "size", "format", "title", "artist", "albumartist", "album",
@@ -287,7 +297,7 @@ def scan(full: bool = False) -> None:
 
 def _scan(full: bool) -> None:
     con = db.connect()
-    files, live_roots = [], []
+    files, live_roots, failed = [], [], []
     for root in config.MUSIC_DIRS:
         if not root.is_dir() or not any(root.iterdir()):
             # Festplatte nicht eingebunden: vorhandene Einträge NICHT löschen.
@@ -295,15 +305,17 @@ def _scan(full: bool) -> None:
             log.warning("Musikordner fehlt oder ist leer: %s", root)
             continue
         live_roots.append(str(root).rstrip("/") + "/")
-        files.extend(_walk(root))
+        files.extend(_walk(root, failed))
     state["total"] = len(files)
     state["phase"] = "Tags lesen"
+    if failed:
+        log.warning("%d Ordner nicht lesbar, ihre Titel bleiben stehen: %s", len(failed), ", ".join(failed[:5]))
 
     tv = con.execute("SELECT value FROM meta WHERE key='tags_version'").fetchone()
     if not tv or tv[0] != TAGS_VERSION:
         full = True
     known = {r["path"]: (r["mtime"], r["size"]) for r in con.execute("SELECT path, mtime, size FROM tracks")}
-    seen, batch, bad, good = set(), [], [], []
+    seen, batch, bad, good, unread = set(), [], [], [], 0
     for i, (path, d, fmt) in enumerate(files, 1):
         seen.add(path)
         state["done"] = i
@@ -317,6 +329,12 @@ def _scan(full: bool) -> None:
             tags = read_file(path, fmt)
             good.append((path,))
         except Exception as e:  # defekte Datei: trotzdem aufnehmen
+            if not _readable(path):
+                # Nicht die Tags sind kaputt, die Platte antwortet nicht: alten Stand behalten, nächstes Mal neu
+                log.warning("Datei gerade nicht lesbar: %s (%s)", path, e)
+                state["errors"] += 1
+                unread += 1
+                continue
             log.warning("Tags nicht lesbar: %s (%s)", path, e)
             state["errors"] += 1
             bad.append((path, str(e)[:300] or type(e).__name__, time.time()))
@@ -335,14 +353,19 @@ def _scan(full: bool) -> None:
     with db.writing() as w:
         w.executemany("DELETE FROM bad_files WHERE path=?", good)
         w.executemany("INSERT OR REPLACE INTO bad_files VALUES(?,?,?)", bad)
-        w.execute("INSERT OR REPLACE INTO meta VALUES('tags_version', ?)", (TAGS_VERSION,))
+        if not unread:
+            w.execute("INSERT OR REPLACE INTO meta VALUES('tags_version', ?)", (TAGS_VERSION,))
 
     # Weg sind: Dateien in eingelesenen Ordnern, die es nicht mehr gibt, und Dateien aus
     # Ordnern, die in der App abgewählt wurden. Fehlt ein gewählter Ordner (Platte nicht
-    # eingebunden), bleiben seine Einträge stehen.
+    # eingebunden), bleiben seine Einträge stehen, ebenso die aus gerade nicht lesbaren Ordnern.
     all_roots = [str(r).rstrip("/") + "/" for r in config.MUSIC_DIRS]
     gone = [p for p in known if p not in seen and (any(p.startswith(r) for r in live_roots)
                                                    or not any(p.startswith(r) for r in all_roots))]
+    gone = [p for p in gone if not any(p.startswith(d) for d in failed)]
+    if gone and not all(Path(r).is_dir() and any(Path(r).iterdir()) for r in live_roots):
+        log.warning("Musikordner ist während des Einlesens verschwunden, nichts wird gelöscht")
+        gone = []
     if gone:
         with db.writing() as w:
             w.executemany("DELETE FROM tracks WHERE path=?", [(p,) for p in gone])
@@ -459,6 +482,20 @@ def _cover_file(dirs: set[str]) -> str | None:
     return best
 
 
+def _cover_version(cover: str | None, pic) -> str | None:
+    """Kennung des Bildes (Datei und Änderungszeit): bleibt gleich, solange das Cover gleich bleibt."""
+    if cover:
+        try:
+            src = f"{cover}|{os.path.getmtime(cover)}"
+        except OSError:
+            src = cover
+    elif pic is not None:
+        src = f"{pic['path']}|{pic['mtime']}"
+    else:
+        return None
+    return hashlib.sha1(src.encode()).hexdigest()[:12]
+
+
 def _quality(trs) -> str:
     fl = [t for t in trs if t["format"] == "FLAC"]
     if fl:
@@ -547,7 +584,7 @@ def rebuild() -> None:
         trs = a["tracks"]
         formats = sorted({t["format"] for t in trs}, key=lambda f: ("FLAC", "MP3").index(f))
         cover = _cover_file({t["dir"] for t in trs})
-        pic = next((t["id"] for t in trs if t["picture"]), None)
+        pic = next((t for t in trs if t["picture"]), None)
         main = [t for t in trs if t["format"] == formats[0]]
         genre = _most([t["genre"] for t in trs])
         folders = " ".join({str(Path(t["dir"]).relative_to(_root(t["dir"]))) for t in trs})
@@ -563,7 +600,8 @@ def rebuild() -> None:
             a["id"], a["title"], a["artist"],
             (_most([t["year"] for t in trs]) and min(t["year"] for t in trs if t["year"])) or a["year_hint"],
             genre, a["compilation"], ",".join(formats), _quality(trs),
-            len(main), sum(t["duration"] or 0 for t in main), cover, pic, min(t["added"] or 0 for t in trs), kind,
+            len(main), sum(t["duration"] or 0 for t in main), cover, pic and pic["id"], min(t["added"] or 0 for t in trs), kind,
+            _cover_version(cover, pic),
         ))
         # "Album (CD 3)" im Album-Tag zählt mehr als discnumber=1 (oft falsch, wenn jede CD einzeln gerippt wurde)
         track_updates.extend((a["id"], strip_disc(t["album"])[1] or t["disc"] or _disc_hint(t), t["id"]) for t in trs)
@@ -573,7 +611,8 @@ def rebuild() -> None:
 
     with db.writing() as w:
         w.execute("DELETE FROM albums")
-        w.executemany("INSERT INTO albums VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", album_rows)
+        w.executemany("INSERT INTO albums(id, title, artist, year, genre, compilation, formats, quality, track_count, duration, "
+                      "cover_path, cover_track, added, kind, cover_v) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", album_rows)
         w.executemany("UPDATE tracks SET album_id=?, disc=? WHERE id=?", track_updates)
         w.execute("DELETE FROM search")
         w.executemany("INSERT INTO search(kind, ref, title, artist, album) VALUES(?,?,?,?,?)", fts)

@@ -116,6 +116,8 @@ def init() -> None:
     cols = {r[1] for r in con.execute("PRAGMA table_info(albums)")}
     if "kind" not in cols:
         con.execute("ALTER TABLE albums ADD COLUMN kind TEXT")
+    if "cover_v" not in cols:  # Stand des Covers, siehe scanner._cover_version
+        con.execute("ALTER TABLE albums ADD COLUMN cover_v TEXT")
     tcols = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
     for c in ("rg_tg", "rg_tp", "rg_ag", "rg_ap"):  # ReplayGain aus den Tags (dB bzw. Spitze 0..1)
         if c not in tcols:
