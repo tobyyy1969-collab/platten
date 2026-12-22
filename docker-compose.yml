@@ -19,6 +19,14 @@ services:
       FLAC_DIR_HOST: ${FLAC_DIR}
       # Ordner für Kopien eigener Titel, den die Spotify-App am Mac als Quelle nutzt (leer = aus).
       SPOTIFY_QUELLE_HOST: ${SPOTIFY_QUELLE:-}
+      TZ: ${TZ:-Europe/Berlin}
+      # Nächtliche Sicherung nach data/backup (Uhrzeit, Anzahl Stände) und Spiegelung mit rclone
+      BACKUP_TIME: ${BACKUP_TIME:-03:30}
+      BACKUP_KEEP: ${BACKUP_KEEP:-30}
+      BACKUP_KOPIE: ${BACKUP_KOPIE:-auto}
+      CLOUD_REMOTE: ${CLOUD_REMOTE:-gdrive}
+      CLOUD_FOLDER: ${CLOUD_FOLDER:-BulldogBeats-Sicherung}
+      CLOUD_MAX_GB: ${CLOUD_MAX_GB:-1}
     volumes:
       # Musik nur lesend, außer in .env steht MUSIC_MODE=rw (für die Tag-Bearbeitung in der App).
       - ${FLAC_DIR:?FLAC_DIR in .env eintragen}:/music/flac:${MUSIC_MODE:-ro}
