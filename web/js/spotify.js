@@ -362,7 +362,7 @@ export async function playlist(id) {
   // die Titel vom eigenen Server statt in vielen Seiten von Spotify.
   const long = !!page.next && !!p.snapshot_id;
   const saved = long ? await sharedGet('sp:pl:' + id, 60) : null;
-  let tracks = saved?.snapshot === p.snapshot_id ? saved.tracks : null;
+  let tracks = saved && saved.snapshot === p.snapshot_id ? saved.tracks : null;
   if (!tracks) {
     const items = [...(page.items ?? []), ...await restPages(page)];
     tracks = items.map((it) => it?.item || it?.track).filter((t) => t && t.type === 'track' && t.uri && !t.is_local).map((t) => toTrack(t));
