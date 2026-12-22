@@ -1,6 +1,6 @@
 // Service Worker: App-Gerüst und Cover zwischenspeichern.
 // Musik wird nicht zwischengespeichert (das kommt mit dem Offline-Download).
-const SHELL = 'bb-shell-v51';
+const SHELL = 'bb-shell-v52';
 const COVERS = 'bb-covers-v2';
 const SHELL_FILES = ['/', '/css/app.css', '/css/stats.css', '/js/app.js', '/js/lib.js', '/js/player.js', '/js/spotify.js', '/js/tidal.js', '/js/importer.js', '/js/credits.js', '/js/listen.js', '/js/stats.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/logo-96.png'];
 

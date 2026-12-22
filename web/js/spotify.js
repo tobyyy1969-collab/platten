@@ -451,6 +451,7 @@ export const playbackMode = () => mode;
 
 let sdkPlayer = null, deviceId = null, sdkReady = null;
 let currentUri = null, runUris = [], lastState = null, started = false, endedFired = false;
+let kicked = false; // Browser-Player: neuer Titel einmal angestoßen (gegen stummes Abspielen, Jürgen 22.12.)
 
 function loadSdk() {
   sdkReady ??= new Promise((resolve, reject) => {
@@ -494,6 +495,14 @@ function onSdkState(state) {
   if (!state || !currentUri) return;
   lastState = { pos: state.position / 1000, dur: state.duration / 1000, paused: state.paused, uri: state.track_window?.current_track?.uri };
   emit('state');
+  // Firefox/Safari: Nach einem Titelwechsel lief die Zeit manchmal weiter, aber man hörte nichts, bis man
+  // Pause und wieder Abspielen drückte. Darum den neuen Titel einmal von selbst „anstoßen“, sobald er läuft.
+  const now = state.track_window?.current_track;
+  if (!kicked && !state.paused && (now?.uri === currentUri || now?.linked_from?.uri === currentUri)) {
+    kicked = true;
+    const uri = currentUri;
+    setTimeout(() => { if (currentUri === uri && lastState && !lastState.paused) sdkPlayer?.resume(); }, 400);
+  }
   const prev = state.track_window?.previous_tracks ?? [];
   const cur = state.track_window?.current_track;
   const finished = state.paused && state.position === 0 &&
@@ -536,7 +545,10 @@ export async function play(uris, volume) {
     await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: runUris } });
     return;
   }
+  kicked = false;
   const id = await ensurePlayer(volume);
+  // Läuft noch ein Spotify-Titel, ihn erst anhalten: direkt darüber gestartet blieb der neue Titel teils stumm.
+  if (lastState && !lastState.paused) { try { await sdkPlayer?.pause(); } catch { /* egal */ } }
   runUris = [currentUri];
   await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: [currentUri] } });
 }
