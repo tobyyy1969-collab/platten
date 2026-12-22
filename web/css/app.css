@@ -101,7 +101,7 @@ svg.fill { fill: currentColor; stroke: none; }
 [hidden] { display: none !important; }
 
 /* ---------------------------------------------------------------- Gerüst */
-.app { height: 100dvh; display: grid; grid-template-columns: var(--side-w, 236px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 88px; }
+.app { height: 100dvh; display: grid; grid-template-columns: var(--side-w, 236px) minmax(0, 1fr) var(--np-w, 0px); grid-template-rows: minmax(0, 1fr) 88px; }
 .sidebar { --text: var(--side-text); --text-2: var(--side-text-2); --muted: var(--side-muted); --line: var(--side-line); --hover: var(--side-hover); --accent: var(--side-accent); color: var(--text); grid-row: 1; background: var(--side); border-right: 1px solid var(--line); padding: 22px 14px; display: flex; flex-direction: column; gap: 22px; overflow-y: auto; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; color: var(--text); font-family: var(--display); font-weight: var(--display-weight); font-size: 21px; letter-spacing: var(--display-track); }
 .brand:hover { color: var(--text); }
@@ -249,7 +249,7 @@ h2.section::after { content: ''; display: inline-block; width: 34px; height: 3px
 .queue-item .qt span { font-size: 12.5px; color: var(--muted); }
 
 /* ---------------------------------------------------------------- Player-Leiste */
-.playerbar { --text: var(--side-text); --text-2: var(--side-text-2); --muted: var(--side-muted); --hover: var(--side-hover); --range-bg: var(--side-range); --progress: var(--side-progress); --line: var(--side-line); color: var(--text); grid-column: 1 / span 2; grid-row: 2; background: var(--side); border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr) minmax(0, 340px); align-items: center; padding: 0 22px; gap: 24px; }
+.playerbar { --text: var(--side-text); --text-2: var(--side-text-2); --muted: var(--side-muted); --hover: var(--side-hover); --range-bg: var(--side-range); --progress: var(--side-progress); --line: var(--side-line); color: var(--text); grid-column: 1 / -1; grid-row: 2; background: var(--side); border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr) minmax(0, 340px); align-items: center; padding: 0 22px; gap: 24px; }
 .pb-now { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; }
 .pb-cover { width: 56px; height: 56px; flex: none; border-radius: 5px; background: var(--seg); overflow: hidden; }
 .pb-cover .cover { padding: 4px; box-shadow: none; border-radius: 5px; }
@@ -916,3 +916,39 @@ body.resizing-side * { cursor: col-resize !important; }
 .main { grid-column: 2; }
 @media (max-width: 820px) { .side-resizer { display: none; } .main { grid-column: 1; } }
 .brand span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Begleitspalte rechts (Dreiteilung A, Jürgen 22.12.2026): Jetzt läuft · Interpret · Als Nächstes */
+.np-panel { display: none; grid-column: 3; grid-row: 1; min-width: 0; overflow-y: auto; border-left: 1px solid var(--line); background: color-mix(in srgb, var(--pv, var(--seg)) 20%, var(--bg)); padding: 22px 20px 28px; flex-direction: column; gap: 18px; transition: background-color 0.6s; }
+@media (min-width: 1100px) { body.np-on .app { --np-w: 340px; } body.np-on .np-panel { display: flex; } }
+.np-panel .kicker { margin: 0; }
+.npp-cover .cover { width: 100%; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.16), 0 18px 38px rgba(0, 0, 0, 0.24); }
+.npp-cover .cover .ph-title { font-size: 34px; }
+.npp-title { font-family: var(--display); font-weight: var(--display-weight); letter-spacing: var(--display-track); font-size: 25px; line-height: 1.12; }
+.npp-sub { font-size: 15px; font-weight: 600; }
+.npp-artist { background: var(--card); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+.npp-photo { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: center 25%; }
+.npp-artist-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; }
+.npp-name { font-family: var(--display); font-weight: var(--display-weight); font-size: 21px; color: var(--text); }
+.npp-name:hover { color: var(--accent); }
+.npp-bio { margin: 2px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.npp-next { display: flex; flex-direction: column; gap: 4px; }
+.npp-q { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px; align-items: center; padding: 6px; margin: 0 -6px; border-radius: 8px; text-align: left; width: calc(100% + 12px); }
+.npp-q:hover { background: var(--hover); }
+.npp-q .cover { width: 44px; padding: 3px; border-radius: 4px; box-shadow: none; }
+.npp-q .cover .ph-artist { display: none; }
+.npp-q .cover .ph-title { font-size: 7px; }
+.npp-q .qt { display: flex; flex-direction: column; min-width: 0; }
+.npp-q .qt b, .npp-q .qt span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.npp-q .qt b { font-size: 14px; font-weight: 600; }
+.npp-q .qt span { font-size: 12.5px; color: var(--muted); }
+#btn-panel[aria-pressed="true"] { color: var(--side-accent); }
+@media (max-width: 1099px) { #btn-panel { display: none; } }
+@media (prefers-reduced-motion: reduce) { .np-panel { transition: none; } }
+@media (min-width: 1100px) {
+  /* Bühne auf der Albumseite zeigt dasselbe wie die Spalte: dort weglassen */
+  body.np-on .album-layout aside .stage { display: none; }
+  body.np-on .album-layout.has-stage { grid-template-columns: minmax(0, 1fr) 300px; }
+}
+/* Wiedergabe-Seite: Spalte erst ab breiten Bildschirmen, sonst wird es eng */
+@media (min-width: 1100px) and (max-width: 1599px) { body.np-on.view-player .app { --np-w: 0px; } body.np-on.view-player .np-panel { display: none; } }
+.np .seg button { white-space: nowrap; }

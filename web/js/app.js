@@ -4160,6 +4160,64 @@ function bindSeek(input) {
   input.addEventListener('change', () => { player.seekFraction(input.value / 1000); seeking = false; });
 }
 
+// ---------------------------------------------------------------- Begleitspalte rechts (Dreiteilung A, Jürgen 22.12.)
+
+const npArtists = new Map();
+const npInfo = (name) => { if (!npArtists.has(name)) npArtists.set(name, api.artistInfo(name).catch(() => null)); return npArtists.get(name); };
+let npPref = store.get('npPanel', true);
+function npSync() {
+  document.body.classList.toggle('np-on', npPref && !!player.current);
+  $('#btn-panel')?.setAttribute('aria-pressed', String(npPref));
+}
+function renderPanel() {
+  npSync();
+  const el = $('#np-panel'), t = player.current;
+  if (!el || !t || !npPref) return;
+  const al = albumFor(t);
+  const name = String(t.artist || '').split(/\s*(?:,|;|\s+feat\.?\s+|\s+ft\.?\s+|\s+&\s+)\s*/i)[0].trim();
+  const yr = t.year ? ' · ' + t.year : '';
+  const albumLine = !t.album ? '' : t.album_id
+    ? `<a class="muted" href="#/album/${encodeURIComponent(t.album_id)}">${esc(t.album)}${yr}</a>`
+    : `<span class="muted">${esc(t.album)}${yr}</span>`;
+  const solo = name && name !== VA;
+  el.innerHTML = `<span class="kicker">Jetzt läuft</span>
+    <a class="npp-cover" href="#/wiedergabe" aria-label="Wiedergabe öffnen">${coverHtml(al, 600)}</a>
+    <div class="stack" style="gap:4px;min-width:0"><span class="npp-title">${esc(t.title)}</span><span class="npp-sub">${artistLinks(t.artist)}</span>${albumLine}</div>
+    ${solo ? `<section class="npp-artist" id="npp-artist"><div class="npp-artist-body"><span class="kicker">Über den Interpreten</span><a class="npp-name" href="#/interpret/${encodeURIComponent(name)}">${esc(name)}</a><span class="muted" style="font-size:13px">Wird bei Wikipedia nachgeschlagen …</span></div></section>` : ''}
+    <section class="npp-next"><span class="kicker">Als Nächstes</span><div id="npp-queue"></div></section>`;
+  renderPanelQueue();
+  coverColor(coverSrc(al, 120)).then((rgb) => {
+    if (player.current !== t) return;
+    rgb = rgb || hexRgb(colorsFor(al.id || al.title)[0]);
+    if (rgb) el.style.setProperty('--pv', tintOf(rgb).cv); else el.style.removeProperty('--pv');
+  });
+  if (!solo) return;
+  npInfo(name).then((info) => {
+    const box = $('#npp-artist');
+    if (!box || player.current !== t) return;
+    const b = info?.found ? info.bio : null;
+    const y = (v) => (v || '').slice(0, 4);
+    const meta = info?.found ? [{ Group: 'Band', Person: 'Musiker', Orchestra: 'Orchester', Choir: 'Chor' }[info.type], info.area,
+      info.begin && (info.type === 'Person' ? `geboren ${y(info.begin)}` : `gegründet ${y(info.begin)}`)].filter(Boolean).join(' · ') : '';
+    box.innerHTML = `${b?.image ? `<img class="npp-photo" src="${esc(b.image)}" alt="" onerror="this.remove()">` : ''}<div class="npp-artist-body"><span class="kicker">Über den Interpreten</span>
+      <a class="npp-name" href="#/interpret/${encodeURIComponent(name)}">${esc(name)}</a>${meta ? `<span class="muted" style="font-size:13px">${esc(meta)}</span>` : ''}
+      ${b?.text ? `<p class="npp-bio">${esc(b.text.split(/\n+/)[0])}</p>` : ''}
+      <a href="#/interpret/${encodeURIComponent(name)}" style="font-size:13px;font-weight:600">Zur Interpretenseite</a></div>`;
+  });
+}
+function renderPanelQueue() {
+  const box = $('#npp-queue');
+  if (!box) return;
+  const up = player.upcoming().slice(1, 7);
+  box.innerHTML = up.length
+    ? up.map(({ track: q, orderPos }) => `<button class="npp-q" data-pos="${orderPos}">${coverHtml(albumFor(q), 120)}<span class="qt"><b>${esc(q.title)}</b><span>${esc(q.artist || '')}</span></span></button>`).join('')
+    : '<p class="muted" style="margin:0;font-size:13.5px">Danach ist die Warteschlange leer.</p>';
+  $$('[data-pos]', box).forEach((b) => b.addEventListener('click', () => player.jump(+b.dataset.pos)));
+}
+$('#btn-panel').onclick = () => { npPref = !npPref; store.set('npPanel', npPref); renderPanel(); };
+player.addEventListener('track', renderPanel);
+player.addEventListener('queue', renderPanelQueue);
+
 player.addEventListener('track', updateTrack);
 player.addEventListener('state', updatePlayState);
 player.addEventListener('queue', () => { updatePlayState(); if (current.view === 'wiedergabe') viewPlayer(parseHash()); });
