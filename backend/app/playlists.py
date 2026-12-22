@@ -80,6 +80,9 @@ UA = "BulldogBeats/1.0 (privat)"
 def init() -> None:
     con = db.connect()
     con.executescript(SCHEMA)
+    # Ordner-Regel: Namensteile (mit Komma), deren Playlists automatisch in den Ordner kommen
+    if "rule" not in {r[1] for r in con.execute("PRAGMA table_info(pl_folders)")}:
+        con.execute("ALTER TABLE pl_folders ADD COLUMN rule TEXT")
     con.commit()
 
 
@@ -461,8 +464,7 @@ def _check_folder(fid) -> int | None:
 
 
 @router.post("/api/pl/folders")
-async def folder_add(request: Request):
-    d = await _body(request)
+def folder_add(d: dict = Depends(_body)):
     name = str(d.get("name") or "").strip()[:80]
     if not name:
         raise HTTPException(400, "Name fehlt")
@@ -486,8 +488,7 @@ def _descendants(fid: int) -> set[int]:
 
 
 @router.put("/api/pl/folders/{fid}")
-async def folder_change(fid: int, request: Request):
-    d = await _body(request)
+def folder_change(fid: int, d: dict = Depends(_body)):
     _check_folder(fid)
     with db.writing() as w:
         if "name" in d:
@@ -495,6 +496,9 @@ async def folder_change(fid: int, request: Request):
             if not name:
                 raise HTTPException(400, "Name fehlt")
             w.execute("UPDATE pl_folders SET name=? WHERE id=?", (name, fid))
+        if "rule" in d:
+            rule = ", ".join(x.strip() for x in str(d.get("rule") or "").split(",") if x.strip())[:200]
+            w.execute("UPDATE pl_folders SET rule=? WHERE id=?", (rule or None, fid))
         if "parent" in d:
             parent = _check_folder(d.get("parent"))
             if parent == fid or (parent is not None and parent in _descendants(fid)):
@@ -519,8 +523,7 @@ def folder_delete(fid: int):
 
 
 @router.put("/api/pl/folder-order")
-async def folder_order(request: Request):
-    d = await _body(request)
+def folder_order(d: dict = Depends(_body)):
     parent = _check_folder(d.get("parent"))
     ids = [int(x) for x in d.get("ids") or []]
     with db.writing() as w:
@@ -537,8 +540,7 @@ def _meta_upsert(w, pid: str, **kw) -> None:
 
 
 @router.put("/api/pl/meta/{pid}")
-async def meta_put(pid: str, request: Request):
-    d = await _body(request)
+def meta_put(pid: str, d: dict = Depends(_body)):
     kw = {}
     if "folder" in d:
         kw["folder"] = _check_folder(d.get("folder"))
@@ -555,9 +557,8 @@ async def meta_put(pid: str, request: Request):
 
 
 @router.put("/api/pl/order")
-async def order(request: Request):
+def order(d: dict = Depends(_body)):
     """Eigene Reihenfolge: alle Playlists eines Ordners in der neuen Reihenfolge."""
-    d = await _body(request)
     folder = _check_folder(d.get("folder"))
     with db.writing() as w:
         for i, pid in enumerate(d.get("ids") or []):
@@ -566,9 +567,8 @@ async def order(request: Request):
 
 
 @router.post("/api/pl/trash/{pid}")
-async def trash_add(pid: str, request: Request):
+def trash_add(pid: str, d: dict = Depends(_body)):
     """Merkt sich eine gelöschte Playlist (die App hat sie bei Spotify schon aus der Bibliothek entfernt)."""
-    d = await _body(request)
     con = db.connect()
     meta = con.execute("SELECT folder FROM pl_meta WHERE playlist=?", (pid,)).fetchone()
     with db.writing() as w:
@@ -704,8 +704,7 @@ def mirror_run(mid: int):
 
 
 @router.put("/api/mirrors/{mid}")
-async def mirror_change(mid: int, request: Request):
-    d = await _body(request)
+def mirror_change(mid: int, d: dict = Depends(_body)):
     m = _mirror(mid)
     if not m:
         raise HTTPException(404, "Spiegel gibt es nicht")
