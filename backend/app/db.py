@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS track_mb(path TEXT PRIMARY KEY, sig TEXT NOT NULL, re
 -- Komposition je Datei (how = 'eigen' oder 'vorlage' = die Komposition, auf der sie beruht)
 CREATE TABLE IF NOT EXISTS track_works(path TEXT NOT NULL, work TEXT NOT NULL, how TEXT NOT NULL, PRIMARY KEY(path, work));
 CREATE INDEX IF NOT EXISTS track_works_work ON track_works(work);
+-- Einstellungen der Oberfläche (Sortierung, Lautstärke, Farbschema …), für alle Geräte gleich
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated REAL);
 
 -- Liedtexte und Übersetzungen, einmal geholt und dann aufbewahrt.
 CREATE TABLE IF NOT EXISTS lyrics(

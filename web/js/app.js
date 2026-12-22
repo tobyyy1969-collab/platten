@@ -263,7 +263,7 @@ async function route() {
   current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'mitwirkende', 'statistik'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'sicherung', 'mitwirkende', 'statistik'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
@@ -271,11 +271,11 @@ async function route() {
   const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}`
     : r.view === 'playlists' && r.params.get('ordner') && $(`.nav-link.pl-folder[data-nav="plf:${CSS.escape(r.params.get('ordner'))}"]`) ? `plf:${r.params.get('ordner')}` : null;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (plKey || navKey)));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline', statistik: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline', statistik: 'offline', sicherung: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson, statistik: viewStats };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson, statistik: viewStats, sicherung: viewBackup };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -3482,6 +3482,7 @@ function viewOffline() {
       <button class="box more-link" data-manage-cats style="text-align:left"><b>Kategorien</b><span class="muted">Eigene Kategorien wie „Solo Deutsch“ umbenennen oder löschen</span></button>
       <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
       <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, Duplikate, kaputte Dateien</span></a>
+      <a class="box more-link" href="#/sicherung"><b>Sicherung</b><span class="muted">Meine Änderungen, nächtliche Sicherung und Cloud</span></a>
     </div>
     <h2 class="sec">Offline</h2><div class="empty" style="text-align:left;padding:0">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
     FLAC wird dafür kleiner umgewandelt, damit es unterwegs weniger Platz braucht.</div>`;
@@ -3920,6 +3921,165 @@ function viewImportList(r, l, i) {
   };
 }
 
+// ---------------------------------------------------------------- Sicherung und Änderungsprotokoll
+
+const fmtBytes = (n) => (n == null ? '–' : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2).replace('.', ',')} GB`
+  : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const fmtStamp = (iso) => {
+  if (!iso) return '–';
+  const d = new Date(iso);
+  return isNaN(d) ? esc(iso) : d.toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr';
+};
+const showVal = (v) => (v === null || v === undefined || v === '' ? '<span class="muted">(leer)</span>' : esc(typeof v === 'object' ? JSON.stringify(v) : v));
+const jsonOrThrow = async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) { const e = new Error(d.detail || r.status); e.status = r.status; throw e; } return d; };
+
+let backupPoll;
+async function viewBackup(r) {
+  clearTimeout(backupPoll);
+  const key = r.key;
+  const [st, ch] = await Promise.all([fetch('/api/sicherung').then(jsonOrThrow), fetch('/api/aenderungen?limit=300').then(jsonOrThrow)]);
+  if (current.key !== key) return;
+  const b = st.backup, c = st.cloud, n = st.changes;
+  const cloudLine = !st.cloud_ready
+    ? `<span class="muted">Nicht eingerichtet. Das ist freiwillig und schützt auch, wenn der ganze Server ausfällt.</span>`
+    : !c ? '<span class="muted">Noch nicht gespiegelt</span>'
+    : c.ok ? `<span><span class="bk-ok">✓ ${fmtStamp(c.at)}</span> <span class="muted">· ${fmtBytes(c.size)} nach ${esc(st.remote)}</span></span>`
+    : `<span class="bk-warn">Fehlgeschlagen am ${fmtStamp(c.at)}: ${esc(c.error)}</span>`;
+  const tooBig = st.cloud_ready && st.upload_size > st.cloud_max;
+  const cp = st.copy;
+  const copyLine = !cp ? '<span class="muted">Folgt mit der nächsten Sicherung</span>'
+    : cp.ok ? `<b>${fmtStamp(cp.at)}</b><span class="muted">${esc(cp.folder || '')} · ${nf.format(cp.count)} ${cp.count === 1 ? 'Stand' : 'Stände'}</span>`
+    : `<span class="bk-warn">Ging nicht (${fmtStamp(cp.at)}): ${esc(cp.error)}</span>`;
+  const kinds = { tag: 'Tag', cover: 'Cover', art: 'Art', kategorie: 'Kategorie', 'kategorie-liste': 'Kategorien', musicbrainz: 'MusicBrainz' };
+  const row = (e) => {
+    const where = e.art === 'tag' ? esc(e.datei) : e.art === 'kategorie-liste' ? `Kategorie „${esc(e.neu || e.alt)}“ ${esc(e.aktion)}`
+      : String(e.album_id || '').startsWith('sp:') ? `Spotify-Album <span class="muted">${esc(e.album_id.slice(3))}</span>`
+      : `${esc(e._album || e._ordner || e.datei || e.album_id || '')}${e._interpret ? ` <span class="muted">· ${esc(e._interpret)}</span>` : ''}`;
+    const vals = e.art === 'cover'
+      ? `${e.alt ? 'anderes Cover' : '<span class="muted">(kein eigenes Cover)</span>'} → neues Cover <span class="muted">(${esc(e.quelle || '')}${e.eingebettet ? ', eingebettet' : ''})</span>`
+      : e.art === 'kategorie-liste' ? (e.aktion === 'umbenannt' ? `${showVal(e.alt)} → ${showVal(e.neu)}` : '')
+      : `${showVal(e.alt)} → <b>${showVal(e.neu)}</b>`;
+    return `<div class="bk-row${e.rueckgaengig ? ' undone' : ''}">
+      <div class="bk-main"><span class="muted bk-meta">${fmtStamp(e.datum)} · ${kinds[e.art] || esc(e.art)}${e.art === 'tag' ? ` · ${esc(e.feld_name)}` : e.art !== 'kategorie-liste' ? '' : ''}</span>
+        <span class="bk-where">${where}</span><span class="bk-vals">${e.art !== 'tag' && e.art !== 'kategorie-liste' ? `${esc(e.feld_name)}: ` : ''}${vals}</span>
+        ${e.rueckgaengig ? `<span class="muted bk-meta">rückgängig gemacht am ${fmtStamp(e.rueckgaengig)}</span>` : ''}</div>
+      <div>${e.undo ? `<button class="btn" data-undo="${esc(e.id)}">Rückgängig</button>` : ''}</div></div>`;
+  };
+  content.innerHTML = `<h1 class="page">Sicherung</h1>
+    <div class="bk-grid">
+      <section class="box"><span class="kicker">Letzte Sicherung</span>
+        ${b && b.file ? `<b>${fmtStamp(b.at)}</b><span class="muted">${esc(b.file)} · ${fmtBytes(b.size)} · ${b.count} von ${st.keep} Ständen</span>${st.stale ? '<span class="bk-warn">Die letzte Sicherung ist älter als zwei Tage.</span>' : ''}` : '<span class="muted">Noch keine</span>'}
+        ${b && b.error ? `<span class="bk-warn">${b.error.startsWith('Pausiert') ? '' : `Letzter Versuch fehlgeschlagen (${fmtStamp(b.failed_at)}): `}${esc(b.error)}</span>` : ''}
+        <span class="muted">Jede Nacht um ${esc(st.time)} Uhr: Datenbank (${fmtBytes(st.db_size)}) und meine Änderungen nach data/backup.</span></section>
+      <section class="box"><span class="kicker">Zweite Kopie auf der Musikplatte</span>${copyLine}
+        <span class="muted">Damit überlebt die Sicherung auch, wenn die Platte im Server kaputtgeht.</span></section>
+      <section class="box"><span class="kicker">Cloud-Spiegelung</span>${cloudLine}
+        ${tooBig ? `<span class="bk-warn">Zu groß für die Cloud: ${fmtBytes(st.upload_size)} (erlaubt ${fmtBytes(st.cloud_max)}). Es wird nichts hochgeladen.</span>` : !st.cloud_ready ? '' : `<span class="muted">Hochzuladen: ${fmtBytes(st.upload_size)} von höchstens ${fmtBytes(st.cloud_max)}</span>`}</section>
+      <section class="box"><span class="kicker">Meine Änderungen</span>
+        <b>${nf.format(n.aktiv)} gespeichert</b>
+        <span class="muted">${nf.format(n.tags)} Tags · ${nf.format(n.cover)} Cover · ${nf.format(n.app)} Zuordnungen · ${fmtBytes(st.changes_size)}</span>
+        <span class="muted">${n.ausgangsstand ? `Ausgangsstand aller Tags vom ${esc(n.ausgangsstand.split('-').reverse().join('.'))}` : st.baseline?.running ? `Ausgangsstand wird gespeichert (${nf.format(st.baseline.done)} von ${nf.format(st.baseline.total)} Dateien) …` : 'Ausgangsstand folgt nach dem Einlesen'}</span></section>
+    </div>
+    <div class="row" style="gap:10px;margin:16px 0 30px;flex-wrap:wrap">
+      <button class="btn primary" id="bk-now" ${st.running ? 'disabled' : ''}>${st.running ? esc(st.phase || 'Läuft …') : 'Jetzt sichern'}</button>
+      <span class="muted" style="align-self:center">Einstellungen (Sortierung, Lautstärke, Farbschema …) liegen auch auf dem Server und gelten auf jedem Gerät.</span>
+    </div>
+
+    <h2 class="sec">Änderungen erneut anwenden</h2>
+    <p class="muted" style="max-width:760px;line-height:1.55;margin:0 0 10px">Wenn die Musik-SSD aus einer älteren Sicherung zurückgespielt wurde: BulldogBeats vergleicht die Dateien mit dem Protokoll und zeigt vorher, was es wieder hineinschreiben würde.</p>
+    <label class="check-row" style="margin-bottom:10px"><input type="checkbox" id="ra-base"><span>Auch den Ausgangsstand einbeziehen <span class="muted">(Änderungen von vor dem Protokoll; setzt aber auch Tags zurück, die du seitdem außerhalb der App geändert hast)</span></span></label>
+    <div id="ra"><button class="btn" id="ra-check">Vorschau erstellen</button></div>
+
+    <h2 class="sec" style="margin-top:30px">Protokoll <span class="muted" style="font-weight:500">${nf.format(ch.total)}</span></h2>
+    <div class="bk-list">${ch.entries.length ? ch.entries.map(row).join('') : '<div class="empty" style="text-align:left;padding:0">Noch keine Änderungen. Alles, was du ab jetzt im Tag-Editor, bei Kategorien oder mit MusicBrainz änderst, landet hier und im Ordner data/meine-aenderungen.</div>'}</div>
+    ${ch.total > ch.entries.length ? `<p class="muted">Gezeigt werden die letzten ${ch.entries.length}. Alle stehen in data/meine-aenderungen.</p>` : ''}`;
+
+  $('#bk-now').onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Läuft …';
+    await fetch('/api/sicherung', { method: 'POST' }).catch(() => null);
+    const wait = async () => {
+      const s = await fetch('/api/sicherung').then(jsonOrThrow).catch(() => null);
+      if (current.key !== key) return;
+      if (s?.running) { $('#bk-now').textContent = s.phase || 'Läuft …'; backupPoll = setTimeout(wait, 1500); return; }
+      toast(!s || s.backup?.error ? 'Die Sicherung ging nicht.' : s.copy && !s.copy.ok ? 'Gesichert, aber die zweite Kopie ging nicht.' : s.cloud && !s.cloud.ok && s.cloud_ready ? 'Gesichert, aber die Cloud-Spiegelung ging nicht.' : 'Gesichert.');
+      viewBackup(r);
+    };
+    backupPoll = setTimeout(wait, 1000);
+  };
+  $$('[data-undo]', content).forEach((btn) => btn.addEventListener('click', () => undoChange(btn, r)));
+  $('#ra-check').onclick = () => reapplyCheck(key);
+  const pending = await fetch('/api/aenderungen/pruefen').then(jsonOrThrow).catch(() => null);
+  if (pending?.running || pending?.count != null) reapplyShow(key, pending);
+}
+
+async function undoChange(btn, r, force = false) {
+  btn.disabled = true;
+  try {
+    await fetch(`/api/aenderungen/${encodeURIComponent(btn.dataset.undo)}/rueckgaengig${force ? '?force=1' : ''}`, { method: 'POST' }).then(jsonOrThrow);
+    toast('Rückgängig gemacht.');
+    lib.version = null;
+    loadLibrary().catch(() => {});
+    viewBackup(r);
+  } catch (e) {
+    btn.disabled = false;
+    if (e.status === 409 && !force && /Trotzdem/.test(e.message)) {
+      sheet('Inzwischen geändert', `<p style="margin:0 0 14px;line-height:1.55">${esc(e.message)}</p>
+        <div class="row" style="gap:10px"><button class="btn primary" data-force>Ja, zurücksetzen</button><button class="btn" data-close-sheet>Abbrechen</button></div>`, (el) => {
+        $('[data-force]', el).onclick = () => { closeSheet(); undoChange(btn, r, true); };
+      });
+    } else toast('Rückgängig ging nicht: ' + e.message);
+  }
+}
+
+async function reapplyCheck(key) {
+  await fetch(`/api/aenderungen/pruefen?ausgangsstand=${$('#ra-base').checked ? 1 : 0}`, { method: 'POST' });
+  reapplyShow(key, { running: true, done: 0, total: 0 });
+}
+
+function reapplyShow(key, st) {
+  const box = $('#ra');
+  if (!box || current.key !== key) return;
+  if (st.running) {
+    box.innerHTML = `<p class="muted">Dateien werden verglichen … ${st.total ? `${nf.format(st.done)} von ${nf.format(st.total)}` : ''}</p>`;
+    backupPoll = setTimeout(async () => reapplyShow(key, await fetch('/api/aenderungen/pruefen').then(jsonOrThrow).catch(() => ({ error: 'Server nicht erreichbar' }))), 1200);
+    return;
+  }
+  if (st.error) { box.innerHTML = `<p class="bk-warn">Vergleich ging nicht: ${esc(st.error)}</p><button class="btn" id="ra-check">Noch einmal</button>`; $('#ra-check').onclick = () => reapplyCheck(key); return; }
+  const done = st.applied ? `<p class="bk-ok">Zuletzt angewendet ${fmtStamp(st.applied.at)}: ${nf.format(st.applied.dateien)} Dateien, ${st.applied.cover} Cover${st.applied.fehler?.length ? `, ${st.applied.fehler.length} Fehler (${esc(st.applied.fehler[0])})` : ''}.</p>` : '';
+  if (st.count == null) { box.innerHTML = `${done}<button class="btn" id="ra-check">Vorschau erstellen</button>`; $('#ra-check').onclick = () => reapplyCheck(key); return; }
+  const items = st.items || [];
+  const ok = items.filter((i) => !i.fehlt && !i.fehler);
+  const bad = items.filter((i) => i.fehlt || i.fehler);
+  if ($('#ra-base')) $('#ra-base').checked = !!st.baseline;
+  box.innerHTML = `${done}${!items.length ? '<p class="bk-ok">✓ Alles stimmt: Die Dateien enthalten alle protokollierten Änderungen.</p><button class="btn" id="ra-check">Neu vergleichen</button>' : `
+    <p style="margin:0 0 10px"><b>${nf.format(ok.length)} Abweichungen</b> in ${nf.format(st.files)} Dateien${bad.length ? `, ${nf.format(bad.length)} Dateien fehlen oder sind nicht lesbar` : ''}. <span class="muted">Stand ${fmtStamp(st.at)}</span></p>
+    <div class="row" style="gap:10px;margin-bottom:10px;flex-wrap:wrap">
+      <button class="btn primary" id="ra-apply" ${ok.length ? '' : 'disabled'}>Ausgewählte in die Dateien schreiben</button>
+      <button class="btn" id="ra-all">Alle / keine</button><button class="btn" id="ra-check">Neu vergleichen</button></div>
+    <div class="bk-table"><table><thead><tr><th></th><th>Datei</th><th>Feld</th><th>Jetzt in der Datei</th><th>Wird zu</th><th>Quelle</th></tr></thead><tbody>
+    ${items.map((i) => `<tr class="${i.fehlt || i.fehler ? 'bad' : ''}"><td>${i.fehlt || i.fehler ? '' : `<input type="checkbox" data-nr="${i.nr}" checked>`}</td>
+      <td class="f">${esc(i.datei)}</td><td>${i.fehlt ? 'Datei fehlt' : i.fehler ? 'nicht lesbar' : esc(FIELD_DE[i.feld] || i.feld)}</td>
+      <td>${i.fehlt || i.fehler ? esc(i.fehler || '') : showVal(i.jetzt)}</td><td>${i.feld === 'cover' ? 'gespeichertes Cover' : i.fehlt ? '' : `<b>${showVal(i.soll)}</b>`}</td>
+      <td class="muted">${esc(i.quelle || '')}${i.datum ? `, ${fmtStamp(i.datum)}` : ''}</td></tr>`).join('')}
+    </tbody></table></div>${st.count > items.length ? `<p class="muted">Gezeigt werden ${nf.format(items.length)} von ${nf.format(st.count)}. „Ausgewählte“ schreibt nur die gezeigten.</p>` : ''}`}`;
+  $('#ra-check').onclick = () => reapplyCheck(key);
+  if (!items.length) return;
+  $('#ra-all').onclick = () => { const cb = $$('[data-nr]', box); const on = !cb.every((x) => x.checked); cb.forEach((x) => { x.checked = on; }); };
+  $('#ra-apply').onclick = async (e) => {
+    const nrs = $$('[data-nr]', box).filter((x) => x.checked).map((x) => +x.dataset.nr);
+    if (!nrs.length) return toast('Nichts ausgewählt.');
+    e.target.disabled = true; e.target.textContent = 'Wird geschrieben …';
+    try {
+      const res = await fetch('/api/aenderungen/anwenden', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nrs }) }).then(jsonOrThrow);
+      toast(`${res.dateien} Dateien und ${res.cover} Cover geschrieben${res.fehler.length ? `, ${res.fehler.length} Fehler` : ''}.`);
+      lib.version = null;
+      loadLibrary().catch(() => {});
+      reapplyShow(key, await fetch('/api/aenderungen/pruefen').then(jsonOrThrow));
+    } catch (err) { toast('Schreiben ging nicht: ' + err.message); e.target.disabled = false; e.target.textContent = 'Ausgewählte in die Dateien schreiben'; }
+  };
+}
+const FIELD_DE = { title: 'Titel', artist: 'Interpret', albumartist: 'Albuminterpret', album: 'Album', year: 'Jahr', genre: 'Genre', track: 'Titelnummer', disc: 'CD-Nummer', compilation: 'Sampler', cover: 'Cover' };
+
 // ---------------------------------------------------------------- Spotify-Gerät (iPhone: Spotify Connect)
 
 async function pickDevice() {
@@ -4039,6 +4199,41 @@ $('#theme-btn').onclick = () => {
   applyTheme(t);
   store.set('theme', t);
 };
+// Seitenleiste breiter/schmaler ziehen (Jürgen 22.12.); Breite bleibt gemerkt (bb.sideW).
+(() => {
+  const MIN = 200, MAX = 420, DEF = 236, h = $('#side-resizer');
+  if (!h) return;
+  const set = (w, save) => {
+    w = Math.round(Math.min(MAX, Math.max(MIN, w)));
+    document.documentElement.style.setProperty('--side-w', w + 'px');
+    h.setAttribute('aria-valuenow', w);
+    if (save) store.set('sideW', w);
+    return w;
+  };
+  h.setAttribute('aria-valuemin', MIN); h.setAttribute('aria-valuemax', MAX);
+  set(store.get('sideW', DEF), false);
+  const width = () => $('.sidebar').getBoundingClientRect().width;
+  h.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX, w0 = width();
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('dragging'); document.body.classList.add('resizing-side');
+    const move = (ev) => set(w0 + ev.clientX - x0, false);
+    const up = () => {
+      h.removeEventListener('pointermove', move); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
+      h.classList.remove('dragging'); document.body.classList.remove('resizing-side');
+      set(width(), true);
+    };
+    h.addEventListener('pointermove', move); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+  });
+  h.addEventListener('dblclick', () => set(DEF, true));
+  h.addEventListener('keydown', (e) => {
+    const d = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+    if (d) { e.preventDefault(); e.stopPropagation(); set(width() + d, true); }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); set(e.key === 'Home' ? MIN : MAX, true); }
+  });
+})();
 $('#back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/alben'));
 $('.device').addEventListener('click', () => { if ($('.device').classList.contains('clickable')) pickDevice(); });
 
