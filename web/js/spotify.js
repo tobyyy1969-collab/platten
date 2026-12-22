@@ -3,7 +3,7 @@
 // Regeln im Spotify-Entwicklermodus (Stand 2026): nur HTTPS, Suche höchstens 10 Treffer,
 // keine Sammelabfragen (/albums?ids=), Speichern über /me/library, Playlist-Inhalte über /items.
 
-import { shared } from './lib.js';
+import { shared, sharedGet, sharedPut } from './lib.js';
 
 const API = 'https://api.spotify.com/v1';
 const AUTH = 'https://accounts.spotify.com';
@@ -137,7 +137,7 @@ export async function accessToken() {
 }
 
 export function logout() {
-  token = null; profile = null;
+  token = null; profile = null; library = null;
   for (const k of Object.values(K)) ls.del(k);
   ls.del('bb.spotify.me');
   sdkPlayer?.disconnect();
@@ -148,10 +148,29 @@ export function logout() {
 // ---------------------------------------------------------------- Web API
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Verlangt Spotify eine Pause (429), warten alle Anfragen gemeinsam. Weiterfragen verlängert die Sperre nur.
+let pauseUntil = ls.get('bb.spotify.pause') || 0;
+function pauseFor(sec) {
+  pauseUntil = Math.max(pauseUntil, Date.now() + sec * 1000);
+  if (sec > 30) ls.set('bb.spotify.pause', pauseUntil); // auch nach dem Neuladen der Seite noch einhalten
+}
+function pauseError(wait) {
+  const e = new Error(`Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa ${Math.max(1, Math.round(wait / 60))} Minuten geht es wieder.`);
+  e.status = 429;
+  e.wait = wait;
+  return e;
+}
+
 export async function call(path, { method = 'GET', body, query } = {}) {
   const url = new URL(path.startsWith('http') ? path : API + path);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, v);
+  const control = path.startsWith('/me/player'); // Abspielen und Pause sollen es immer versuchen
   for (let attempt = 0; attempt < 4; attempt++) {
+    const hold = pauseUntil - Date.now();
+    if (hold > 0 && !control) {
+      if (hold > 30000) throw pauseError(hold / 1000);
+      await sleep(hold + Math.random() * 300);
+    }
     // Nie endlos warten: eine Anfrage, die nach 20 s keine Antwort hat, wird neu gestellt.
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 20000);
@@ -165,20 +184,20 @@ export async function call(path, { method = 'GET', body, query } = {}) {
     } catch (err) {
       clearTimeout(timer);
       if (attempt === 3 || method !== 'GET') throw new Error(err.name === 'AbortError' ? 'Spotify antwortet nicht (Zeitüberschreitung).' : 'Keine Verbindung zu Spotify.');
+      await sleep(500 * (attempt + 1));
       continue;
     }
     clearTimeout(timer);
     if (r.status === 429) {
-      const wait = parseInt(r.headers.get('Retry-After') || '2', 10);
-      if (wait > 30) {
-        const e = new Error(`Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa ${Math.max(1, Math.round(wait / 60))} Minuten geht es wieder.`);
-        e.status = 429;
-        e.wait = wait;
-        throw e;
-      }
-      await sleep(wait * 1000);
+      // Tageskontingent aufgebraucht (seit Juli 2026 eigens gekennzeichnet) oder nur zu schnell?
+      const quota = JSON.stringify(await r.json().catch(() => '')).includes('QUOTA_EXCEEDED');
+      const wait = parseInt(r.headers.get('Retry-After'), 10) || (quota ? 600 : 2 * (attempt + 1));
+      pauseFor(wait);
+      if (wait > 30) throw pauseError(wait);
+      if (control) await sleep(wait * 1000);
       continue;
     }
+    if (r.status >= 500 && method === 'GET' && attempt < 3) { await sleep(700 * (attempt + 1)); continue; }
     if (r.status === 401 && attempt === 0) { token.expires = 0; continue; }
     if (r.status === 204 || r.status === 202) return null;
     const d = await r.json().catch(() => null);
@@ -250,22 +269,50 @@ export function toTrack(t, album) {
 }
 
 // ---------------------------------------------------------------- Bibliothek
-export const cachedAlbums = () => ls.get(K.albums)?.albums ?? [];
-export const cachedAt = () => ls.get(K.albums)?.at ?? 0;
+let library = null; // { at, albums, total }: auch dann da, wenn der Browser-Speicher voll ist
+const cachedLibrary = () => (library ??= ls.get(K.albums));
+export const cachedAlbums = () => cachedLibrary()?.albums ?? [];
+export const cachedAt = () => cachedLibrary()?.at ?? 0;
+
+/** Die übrigen Seiten einer Liste, mehrere gleichzeitig statt nacheinander. `page` ist die erste Seite. */
+async function restPages(page, { max = Infinity, onPage } = {}) {
+  if (!page?.next) return [];
+  const first = new URL(page.next);
+  const limit = +first.searchParams.get('limit') || page.items?.length;
+  const offset = +first.searchParams.get('offset');
+  const urls = [];
+  if (limit && offset && page.total) {
+    for (let o = offset; o < Math.min(page.total, max); o += limit) { const u = new URL(first); u.searchParams.set('offset', o); urls.push(u.href); }
+  } else { // unbekannte Blätterung: der Reihe nach
+    const out = [];
+    let next = page.next;
+    while (next && out.length < max) { const d = await call(next); out.push(...(d?.items ?? [])); onPage?.(d); next = d?.next; }
+    return out;
+  }
+  const parts = new Array(urls.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(4, urls.length) }, async () => {
+    while (i < urls.length) { const k = i++; const d = await call(urls[k]); parts[k] = d?.items ?? []; onPage?.(d); }
+  }));
+  return parts.flat();
+}
 
 export async function savedAlbums(onProgress) {
-  const out = [];
-  let next = '/me/albums';
-  let query = { limit: 50, offset: 0, market: 'from_token' };
-  while (next) {
-    const d = await call(next, { query });
-    for (const it of d.items ?? []) if (it?.album) out.push(toAlbum(it.album, it.added_at));
-    onProgress?.(out.length, d.total);
-    next = d.next;
-    query = undefined;
+  const d = await call('/me/albums', { query: { limit: 50, offset: 0, market: 'from_token' } });
+  const conv = (items) => items.filter((it) => it?.album).map((it) => toAlbum(it.album, it.added_at));
+  const head = conv(d.items ?? []);
+  const old = cachedLibrary();
+  // Neueste zuerst: gleiche Anzahl und gleiche erste Seite heißt, es hat sich nichts geändert
+  if (old?.total != null && old.total === d.total && head.every((a, i) => old.albums[i]?.id === a.id && old.albums[i]?.added === a.added)) {
+    library = { ...old, at: Date.now() };
+  } else {
+    let n = d.items?.length ?? 0;
+    onProgress?.(n, d.total);
+    const rest = await restPages(d, { onPage: (p) => { n += p?.items?.length ?? 0; onProgress?.(n, d.total); } });
+    library = { at: Date.now(), albums: [...head, ...conv(rest)], total: d.total };
   }
-  ls.set(K.albums, { at: Date.now(), albums: out });
-  return out;
+  ls.set(K.albums, library);
+  return library.albums;
 }
 
 export const album = (spotifyId) => shared('sp:album:' + spotifyId, 30, () => albumLive(spotifyId), { local: false });
@@ -278,9 +325,7 @@ async function albumLive(spotifyId) {
   const alb = toAlbum(a);
   alb.genre = (a.genres || [])[0] || '';
   alb.label = a.label;
-  const items = [...(a.tracks?.items ?? [])];
-  let next = a.tracks?.next;
-  while (next) { const d = await call(next); items.push(...(d.items ?? [])); next = d.next; }
+  const items = [...(a.tracks?.items ?? []), ...await restPages(a.tracks)];
   alb.trackList = items.map((t) => toTrack(t, alb));
   return alb;
 }
@@ -300,18 +345,11 @@ export async function saveAlbum(uri, saved = true) {
 
 // ---------------------------------------------------------------- Playlists
 export async function playlists() {
-  const out = [];
-  let next = '/me/playlists';
-  let query = { limit: 50 };
-  while (next) {
-    const d = await call(next, { query });
-    out.push(...(d.items ?? []).filter(Boolean));
-    next = d.next;
-    query = undefined;
-  }
+  const d = await call('/me/playlists', { query: { limit: 50 } });
+  const out = [...(d.items ?? []), ...await restPages(d)].filter(Boolean);
   return out.map((p) => ({
     id: p.id, name: p.name, owner: p.owner?.display_name, ownerId: p.owner?.id,
-    count: p.items?.total ?? p.tracks?.total ?? 0, image: image(p.images, 300), uri: p.uri,
+    count: p.items?.total ?? p.tracks?.total ?? 0, image: image(p.images, 300), uri: p.uri, snapshot: p.snapshot_id,
     mine: p.owner?.id === profile?.id || p.collaborative,
   }));
 }
@@ -320,10 +358,16 @@ export async function playlist(id) {
   const p = await call(`/playlists/${id}`, { query: { market: 'from_token' } });
   let page = p.items?.items ? p.items : p.tracks;
   if (!page?.items) page = await callEither([`/playlists/${id}/items`, `/playlists/${id}/tracks`], { query: { limit: 100, market: 'from_token' } });
-  const items = [...(page.items ?? [])];
-  let next = page.next;
-  while (next) { const d = await call(next); items.push(...(d.items ?? [])); next = d.next; }
-  const tracks = items.map((it) => it.item || it.track).filter((t) => t && t.type === 'track' && t.uri && !t.is_local).map((t) => toTrack(t));
+  // Lange Playlists: Spotify nennt zu jedem Stand eine Kennung (snapshot_id). Ist sie unverändert, kommen
+  // die Titel vom eigenen Server statt in vielen Seiten von Spotify.
+  const long = !!page.next && !!p.snapshot_id;
+  const saved = long ? await sharedGet('sp:pl:' + id, 60) : null;
+  let tracks = saved?.snapshot === p.snapshot_id ? saved.tracks : null;
+  if (!tracks) {
+    const items = [...(page.items ?? []), ...await restPages(page)];
+    tracks = items.map((it) => it?.item || it?.track).filter((t) => t && t.type === 'track' && t.uri && !t.is_local).map((t) => toTrack(t));
+    if (long) sharedPut('sp:pl:' + id, { snapshot: p.snapshot_id, tracks });
+  }
   const meId = (profile || await me().catch(() => null))?.id;
   return { id: p.id, name: p.name, description: p.description, image: image(p.images, 640), owner: p.owner?.display_name, uri: p.uri, tracks,
     mine: (!!meId && p.owner?.id === meId) || !!p.collaborative };
@@ -518,7 +562,9 @@ export async function position() {
     return lastState;
   }
   if (!currentUri) return null;
-  const d = await call('/me/player').catch(() => null);
+  let d;
+  // Netz kurz weg oder Spotify bremst: das ist kein Titelende (sonst spränge die App zum nächsten Lied)
+  try { d = await call('/me/player'); } catch { return lastState; }
   const uri = d?.item?.uri;
   const st = { pos: (d?.progress_ms || 0) / 1000, dur: (d?.item?.duration_ms || 0) / 1000, paused: !d?.is_playing, uri };
   if (uri === currentUri && d?.is_playing) started = true;
@@ -552,14 +598,6 @@ export async function artistByName(name) {
 }
 
 export async function artistAlbums(id, max = 100) {
-  const out = [];
-  let next = `/artists/${id}/albums`;
-  let query = { include_groups: 'album,compilation', limit: 10, market: 'from_token' };
-  while (next && out.length < max) {
-    const d = await call(next, { query });
-    out.push(...(d?.items ?? []).filter(Boolean).map((a) => toAlbum(a)));
-    next = d?.next;
-    query = undefined;
-  }
-  return out;
+  const d = await call(`/artists/${id}/albums`, { query: { include_groups: 'album,compilation', limit: 10, market: 'from_token' } });
+  return [...(d?.items ?? []), ...await restPages(d, { max })].filter(Boolean).map((a) => toAlbum(a));
 }

@@ -16,9 +16,10 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from functools import lru_cache
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 
 from . import db, scanner
+from .body import json_body
 
 router = APIRouter()
 
@@ -223,12 +224,10 @@ def _num(v) -> float:
 
 
 @router.post("/api/plays")
-async def add_plays(request: Request):
+def add_plays(body: dict = Depends(json_body)):
     """Body: {plays: [{cid, started, seconds, source, id|uri, title, …}]}. Gleiche cid = dieselbe Wiedergabe."""
-    try:
-        items = (await request.json()).get("plays")
-        assert isinstance(items, list)
-    except Exception:
+    items = body.get("plays")
+    if not isinstance(items, list):
         raise HTTPException(400, "Ungültige Meldung")
     now, saved = time.time(), 0
     with db.writing() as w:

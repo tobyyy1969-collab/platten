@@ -1,5 +1,5 @@
 // BulldogBeats – Oberfläche
-import { api, badges, collator, coverColor, coverHtml, coverSrc, esc, hexRgb, tintOf, fmtDuration, fmtTime, initials, colorsFor, setVersion, shared, sortName, store } from './lib.js';
+import { api, badges, collator, coverColor, coverHtml, coverSrc, esc, hexRgb, tintOf, fmtDuration, fmtTime, initials, colorsFor, setCoverVersions, shared, sortName, store } from './lib.js';
 import { Player, IOS, soundSupported } from './player.js';
 import * as spotify from './spotify.js';
 import * as tidal from './tidal.js';
@@ -160,7 +160,7 @@ async function loadLibrary() {
   const d = await api.albums();
   if (d.version === lib.version) return false;
   lib.version = d.version;
-  setVersion(d.version);
+  setCoverVersions(d.albums);
   lib.local = d.albums;
   merge();
   return true;
@@ -1310,8 +1310,8 @@ async function albumMb(a) {
   let d = albumMbCache.get(k);
   if (!d) {
     el.innerHTML = '<p class="muted">MusicBrainz wird gefragt …</p>';
-    d = await api.albumInfo(a.artist, a.title).catch(() => ({ found: false }));
-    albumMbCache.set(k, d);
+    d = await api.albumInfo(a.artist, a.title).catch(() => ({ found: false, error: 'nicht erreichbar' }));
+    if (d.found || !d.error) albumMbCache.set(k, d); // bei einer Störung nächstes Mal neu fragen
   }
   const now = $('#album-mb');
   if (!now) return;
@@ -3886,14 +3886,17 @@ function renderSources() {
 async function pollStatus() {
   clearTimeout(statusTimer);
   let st;
-  try { st = await api.status(); } catch { statusTimer = setTimeout(pollStatus, 15000); return; }
-  lastStatus = st;
-  renderSources();
-  if (st.version !== lib.version && lib.version !== null) {
-    const changed = await loadLibrary();
-    if (changed && LIB_VIEWS.includes(current.view)) route();
-  }
-  syncSpotify();
+  try {
+    st = await api.status();
+    lastStatus = st;
+    renderSources();
+    if (st.version !== lib.version) {
+      const changed = await loadLibrary();
+      if (changed && LIB_VIEWS.includes(current.view)) route();
+    }
+  } catch { clearTimeout(statusTimer); statusTimer = setTimeout(pollStatus, 15000); return; } // Server kurz weg: weiter versuchen
+  if (!document.hidden) syncSpotify();
+  clearTimeout(statusTimer); // falls inzwischen eine zweite Abfrage gestartet wurde
   statusTimer = setTimeout(pollStatus, st.scan.running ? 3000 : 60000);
 }
 
@@ -3908,6 +3911,7 @@ spotify.on((ev) => {
 window.addEventListener('hashchange', route);
 (async () => {
   document.body.classList.add('no-track');
+  const library = loadLibrary().catch((e) => console.error(e)); // gleichzeitig mit dem Status laden, nicht danach
   try { lastStatus = await api.status(); } catch (e) { console.error(e); }
   try { await spotify.init(lastStatus?.spotify_client_id); } catch (e) { toast(e.message); }
   const srv = spotify.takeServerLoginResult();
@@ -3915,7 +3919,8 @@ window.addEventListener('hashchange', route);
   if (spotify.isConnected()) Promise.all([loadPlaylists(), loadOrg()]).then(renderNavPlaylists).catch(() => {});
   try { await tidal.init(lastStatus?.tidal_client_id); } catch (e) { toast(e.message); }
   tidal.on(() => renderSources());
-  try { await loadLibrary(); } catch (e) { console.error(e); }
+  await library;
+  if (spotify.isConnected()) merge(); // die gespeicherten Spotify-Alben dazunehmen
   renderDevice();
   loadSq();
   route();
