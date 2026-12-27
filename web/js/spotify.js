@@ -161,7 +161,8 @@ function pauseError(wait) {
   return e;
 }
 
-export async function call(path, { method = 'GET', body, query } = {}) {
+/** once: bei 429 nicht selbst warten und wiederholen, sondern melden (e.wait). Für Titelstarts, siehe play(). */
+export async function call(path, { method = 'GET', body, query, once = false } = {}) {
   const url = new URL(path.startsWith('http') ? path : API + path);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, v);
   const control = path.startsWith('/me/player'); // Abspielen und Pause sollen es immer versuchen
@@ -193,7 +194,7 @@ export async function call(path, { method = 'GET', body, query } = {}) {
       const quota = JSON.stringify(await r.json().catch(() => '')).includes('QUOTA_EXCEEDED');
       const wait = parseInt(r.headers.get('Retry-After'), 10) || (quota ? 600 : 2 * (attempt + 1));
       pauseFor(wait);
-      if (wait > 30) throw pauseError(wait);
+      if (wait > 30 || once) throw pauseError(wait);
       if (control) await sleep(wait * 1000);
       continue;
     }
@@ -451,6 +452,11 @@ export const playbackMode = () => mode;
 
 let sdkPlayer = null, deviceId = null, sdkReady = null;
 let currentUri = null, runUris = [], lastState = null, started = false, endedFired = false;
+// Titelstart im Browser-Player: Während er läuft, zählen Meldungen zum alten Titel nicht. Sonst galt dessen
+// Anhalten als Titelende, und die App sprang bei schnellem Weiterklicken von selbst noch ein Lied weiter.
+let starting = false, settled = false;
+let askNo = 0, lastAsk = 0, startRun = Promise.resolve(); // nur der zuletzt gewünschte Titel wird gestartet
+let held = null, wantPaused = false; // Pause gedrückt, bevor der Titel gestartet war
 let kicked = false; // Browser-Player: neuer Titel einmal angestoßen (gegen stummes Abspielen, Jürgen 22.12.)
 
 function loadSdk() {
@@ -492,7 +498,8 @@ export async function ensurePlayer(volume = 1) {
 export function activate() { try { sdkPlayer?.activateElement?.(); } catch { /* egal */ } }
 
 function onSdkState(state) {
-  if (!state || !currentUri) return;
+  if (!state || !currentUri || held || (starting && state.paused)) return;
+  if (!state.paused) settled = true;
   lastState = { pos: state.position / 1000, dur: state.duration / 1000, paused: state.paused, uri: state.track_window?.current_track?.uri };
   emit('state');
   // Firefox/Safari: Nach einem Titelwechsel lief die Zeit manchmal weiter, aber man hörte nichts, bis man
@@ -507,7 +514,7 @@ function onSdkState(state) {
   const cur = state.track_window?.current_track;
   const finished = state.paused && state.position === 0 &&
     (prev.some((t) => t.uri === currentUri || t.linked_from?.uri === currentUri) || (cur && cur.uri !== currentUri && !cur.linked_from));
-  if (finished && !endedFired) { endedFired = true; emit('ended'); }
+  if (finished && settled && !endedFired) { endedFired = true; emit('ended'); }
 }
 
 // Spotify Connect: die Spotify-App auf einem Gerät fernsteuern (iPhone)
@@ -518,9 +525,12 @@ export async function devices() {
 export const chosenDevice = () => ls.get(K.device);
 export function chooseDevice(dev) { ls.set(K.device, { id: dev.id, name: dev.name, type: dev.type }); emit('device'); }
 
+let deviceSeen = 0; // wann das gewählte Gerät zuletzt geantwortet hat
 async function connectDevice() {
-  const list = await devices();
   const saved = chosenDevice();
+  // Eben noch da: nicht bei jedem Titelwechsel erneut nach allen Geräten fragen
+  if (saved?.id && Date.now() - deviceSeen < 10 * 60e3) return saved.id;
+  const list = await devices();
   const dev = list.find((x) => x.id === saved?.id) || list.find((x) => x.name === saved?.name)
     || list.find((x) => x.is_active) || list.find((x) => /smartphone|tablet/i.test(x.type)) || list[0];
   if (!dev) {
@@ -532,35 +542,84 @@ async function connectDevice() {
   return dev.id;
 }
 
-/** uris: aktueller Titel und (bei Spotify Connect) die folgenden Spotify-Titel, damit die App auch bei gesperrtem iPhone weiterspielt. */
+/** uris: aktueller Titel und (bei Spotify Connect) die folgenden Spotify-Titel, damit die App auch bei gesperrtem iPhone weiterspielt.
+ *  Jeder Start kostet eine Anfrage bei Spotify. Darum startet der erste Klick sofort, bei schnell folgenden Klicks aber
+ *  nur noch der letzte; und es läuft immer nur ein Start, damit sich zwei nicht überholen. */
 export async function play(uris, volume) {
   uris = [].concat(uris);
+  const no = ++askNo;
+  const quick = Date.now() - lastAsk < 800;
+  lastAsk = Date.now();
   currentUri = uris[0];
   endedFired = false;
   started = false;
+  starting = true;
+  settled = false;
+  held = null;
+  wantPaused = false;
+  const wanted = () => no === askNo;
+  if (quick) await sleep(350);
+  if (wanted()) await startRun;
+  if (!wanted()) return;
+  const run = start(uris, volume, wanted);
+  startRun = run.catch(() => {});
+  try { await run; } finally { if (wanted()) starting = false; }
+}
+
+/** Einen Titel starten. Bremst Spotify kurz (429), warten und es noch einmal versuchen, aber nur, solange er noch gewünscht ist. */
+async function start(uris, volume, wanted) {
+  for (let attempt = 0; wanted(); attempt++) {
+    if (wantPaused) { held = { uris, volume }; return; }
+    try { await sendStart(uris, volume, wanted); break; } catch (e) {
+      if (e.status === 404 && mode === 'connect' && deviceSeen) { deviceSeen = 0; continue; } // Gerät ist weg: neu suchen
+      if (e.status !== 429 || e.wait > 30 || attempt >= 3) throw e;
+      if (wanted()) emit({ type: 'error', message: `Spotify bremst kurz. Das Lied startet in ${Math.ceil(e.wait)} Sekunden.` });
+      await sleep(e.wait * 1000);
+    }
+  }
+  if (wanted() && wantPaused) pause(true);
+}
+
+async function sendStart(uris, volume, wanted) {
   if (mode === 'connect') {
     const id = await connectDevice();
+    if (!wanted()) return;
     runUris = uris.slice(0, 50);
     lastState = { pos: 0, dur: 0, paused: false, uri: currentUri };
-    await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: runUris } });
+    await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: runUris }, once: true });
+    deviceSeen = Date.now();
     return;
   }
   kicked = false;
   const id = await ensurePlayer(volume);
   // Läuft noch ein Spotify-Titel, ihn erst anhalten: direkt darüber gestartet blieb der neue Titel teils stumm.
-  if (lastState && !lastState.paused) { try { await sdkPlayer?.pause(); } catch { /* egal */ } }
+  if (lastState && !lastState.paused) { try { await sdkPlayer?.pause(); lastState.paused = true; } catch { /* egal */ } }
+  if (!wanted()) return;
   runUris = [currentUri];
-  await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: [currentUri] } });
+  settled = false;
+  await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: runUris }, once: true });
 }
 
 const remote = (path, query, method = 'PUT') => call(path, { method, query: { ...query, device_id: chosenDevice()?.id } }).catch((e) => emit({ type: 'error', message: 'Spotify: ' + e.message }));
 
-export function pause() { return mode === 'connect' ? remote('/me/player/pause') : sdkPlayer?.pause(); }
-export function resume() { return mode === 'connect' ? remote('/me/player/play') : sdkPlayer?.resume(); }
+export function pause(now = false) {
+  if (starting && !now) { // greift, sobald der Start durch ist; der vorige Titel verstummt sofort
+    wantPaused = true;
+    return mode === 'connect' ? undefined : sdkPlayer?.pause();
+  }
+  return mode === 'connect' ? remote('/me/player/pause') : sdkPlayer?.pause();
+}
+export function resume() {
+  wantPaused = false;
+  if (held) { const h = held; held = null; return play(h.uris, h.volume).catch((e) => emit({ type: 'error', message: e.message })); }
+  return mode === 'connect' ? remote('/me/player/play') : sdkPlayer?.resume();
+}
 export function seek(sec) { return mode === 'connect' ? remote('/me/player/seek', { position_ms: Math.round(sec * 1000) }) : sdkPlayer?.seek(Math.round(sec * 1000)); }
 export function setVolume(v) { if (mode !== 'connect') sdkPlayer?.setVolume(v); }
 export function stop() {
   const wasPlaying = lastState && !lastState.paused;
+  askNo++; // einen noch wartenden Start verwerfen
+  starting = false; held = null;
   currentUri = null; runUris = [];
   if (wasPlaying) pause();
 }
@@ -568,6 +627,7 @@ export const paused = () => (lastState ? lastState.paused : true);
 
 /** Aktueller Stand; bei Spotify Connect wird hier auch das Titelende erkannt. */
 export async function position() {
+  if (starting || held) return null; // der Stand gehört noch zum vorigen Titel
   if (mode === 'browser') {
     const s = await sdkPlayer?.getCurrentState();
     if (s) lastState = { pos: s.position / 1000, dur: s.duration / 1000, paused: s.paused, uri: s.track_window?.current_track?.uri };
@@ -599,6 +659,16 @@ export function artistWithAlbums(name) {
     const ar = await artistByName(name);
     const albums = ar ? await artistAlbums(ar.id) : [];
     return { ar, albums, at: Date.now() };
+  });
+}
+
+/** Foto und einige Alben für die Bildershow: höchstens 2 Anfragen statt der ganzen Diskografie (bis zu 11). */
+export async function artistPics(name) {
+  const full = await sharedGet('sp:artist:' + norm(name), 30);
+  if (full) return full;
+  return shared('sp:pics:' + norm(name), 30, async () => {
+    const ar = await artistByName(name);
+    return { ar, albums: ar ? await artistAlbums(ar.id, 10) : [] };
   });
 }
 
