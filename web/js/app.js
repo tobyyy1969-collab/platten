@@ -2135,8 +2135,12 @@ function stageState() {
 async function stageShow(t, artist, album) {
   let pics = stagePics.get(artist);
   if (!pics) {
+    // Erst nachschlagen, wenn das Lied ein paar Sekunden läuft: Beim Durchklicken kostete sonst jedes Lied
+    // bis zu 11 Anfragen, und Spotify bremste dann auch das Abspielen.
+    if (spotify.isConnected()) await new Promise((ok) => setTimeout(ok, 5000));
+    if (!content.querySelector('#stage .stage-show') || String(player.current?.id) !== String(t.id)) return;
     const [sp, info] = await Promise.all([
-      spotify.isConnected() ? spotify.artistWithAlbums(artist).catch(() => null) : null,
+      spotify.isConnected() ? spotify.artistPics(artist).catch(() => null) : null,
       stageInfo.get(artist) || api.artistInfo(artist).catch(() => null),
     ]);
     const photos = [sp?.ar?.image, info?.bio?.image].filter(Boolean);
