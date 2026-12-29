@@ -18,7 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, backup, changelog, config, credits, db, folders, loudness, lyrics, musicbrainz, playlists, scanner, spotifyquelle, stats, tagwrite
+from . import access, backup, changelog, config, credits, db, folders, loudness, lyrics, musicbrainz, playlists, releases, scanner, spotifyquelle, stats, tagwrite
 from .body import json_body, raw_body
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,6 +47,7 @@ app.add_middleware(access.FunnelGate)
 access.routes(app)
 app.include_router(playlists.router)
 app.include_router(stats.router)
+app.include_router(releases.router)
 
 MIME = {"FLAC": "audio/flac", "MP3": "audio/mpeg"}
 COVER_SIZES = (120, 300, 600, 1200)
@@ -78,6 +79,7 @@ def startup() -> None:
     db.init()
     playlists.init()
     stats.init()
+    releases.init()
     spotifyquelle.init()
     folders.apply()
     (config.DATA_DIR / "covers").mkdir(parents=True, exist_ok=True)
@@ -88,6 +90,7 @@ def startup() -> None:
     if os.environ.get("BB_NO_PREFETCH") != "1":
         threading.Thread(target=musicbrainz.prefetch_loop, daemon=True, name="mb-prefetch").start()
         threading.Thread(target=credits.loop, daemon=True, name="mb-credits").start()
+        threading.Thread(target=releases.loop, daemon=True, name="mb-neu").start()
     threading.Thread(target=spotifyquelle.loop, args=(_cover_bytes,), daemon=True, name="spotify-quelle").start()
     if os.environ.get("BB_NO_MIRRORS") != "1":
         threading.Thread(target=playlists.loop, daemon=True, name="spiegel").start()

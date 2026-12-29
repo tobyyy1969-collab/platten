@@ -66,6 +66,10 @@ Zurück auf nur privat: `sudo tailscale funnel --https=443 off` und danach wiede
 
 Unter „Klang“ (Mac: Seitenleiste, iPhone: Mehr) gibt es Lautstärkeangleich (ReplayGain aus den Tags; Titel ohne Angaben misst der Server selbst mit ffmpeg, Ergebnisse nur in der App-Datenbank) und Überblenden (2 bis 12 Sekunden, wahlweise nicht innerhalb eines Albums). Beides wirkt auf FLAC und MP3 am Mac. Auf dem iPhone lässt Safari das nicht zu, und Spotify-Titel spielt Spotify selbst ab.
 
+### Neuerscheinungen
+
+Unter „Neuerscheinungen“ (Mac: Seitenleiste, iPhone: Mehr) stehen neue und angekündigte Alben der Interpreten aus der eigenen Sammlung und der Spotify-Bibliothek, aus den letzten zwölf Monaten. Wer nur auf Samplern vorkommt, zählt nicht mit. Der Server fragt dafür zweimal am Tag MusicBrainz, bis zu 40 Interpreten je Anfrage. Neuauflagen älterer Alben erscheinen nicht, weil das Datum der ersten Veröffentlichung zählt.
+
 ### Hörstatistik
 
 Unter „Hörstatistik“ (Mac: Seitenleiste, iPhone: Mehr) stehen die meistgespielten Lieder, Alben und Interpreten, lange nicht gehörte Alben und der Jahresrückblick. Ein Lied zählt nach 30 gehörten Sekunden, bei Titeln unter einer Minute nach der Hälfte. Gezählt wird, was in BulldogBeats läuft (FLAC, MP3 und Spotify), ab dem ersten Start dieser Version. Die Daten liegen nur in der App-Datenbank (`data/bulldogbeats.db`, Tabelle `plays`).

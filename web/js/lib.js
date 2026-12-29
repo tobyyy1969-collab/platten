@@ -215,6 +215,8 @@ export const api = {
   scan: (full = false) => fetch(`/api/scan?full=${full}`, { method: 'POST' }).then((r) => r.json()),
   streamUrl: (id) => `/api/stream/${id}`,
   kinds: () => get('/api/kinds', 15),
+  newReleases: () => get('/api/neu', 30),
+  newNames: (names) => send('PUT', '/api/neu/interpreten', { names }),
   artistInfo,
   mbPreview: (id, fixes) => get(`/api/album/${encodeURIComponent(id)}/mb${fixes ? '?fixes=1' : ''}`),
   mbApply: (id, coverOnly) => fetch(`/api/album/${encodeURIComponent(id)}/mb${coverOnly ? '?titles=false&year=false' : ''}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
