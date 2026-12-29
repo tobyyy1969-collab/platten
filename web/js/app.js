@@ -3620,7 +3620,7 @@ const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCo
 // ---------------------------------------------------------------- Neuerscheinungen (neu.js)
 
 const viewReleases = createReleases({ content, lib, keyOf, albumTile, loadLibrary, toast, isCurrent: (key) => current.key === key,
-  findOnSpotify: (a) => (spotify.isConnected() ? findOnSpotify(a) : null), canSearch: () => spotify.isConnected() || tidal.isConnected(),
+  findOnSpotify: (a) => (spotify.isConnected() ? findOnSpotify(a) : null), canSearch: () => searchScope() !== 'mediathek' && (spotify.isConnected() || tidal.isConnected()),
   spotifyArtists: () => [...new Set(lib.albums.filter((a) => a.id.startsWith('sp:') && a.artist !== VA).map((a) => a.artist))] });
 
 // ---------------------------------------------------------------- Klang: Lautstärkeangleich und Überblenden
