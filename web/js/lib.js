@@ -215,6 +215,8 @@ export const api = {
   scan: (full = false) => fetch(`/api/scan?full=${full}`, { method: 'POST' }).then((r) => r.json()),
   streamUrl: (id) => `/api/stream/${id}`,
   kinds: () => get('/api/kinds', 15),
+  newReleases: () => get('/api/neu', 30),
+  newNames: (names) => send('PUT', '/api/neu/interpreten', { names }),
   artistInfo,
   mbPreview: (id, fixes) => get(`/api/album/${encodeURIComponent(id)}/mb${fixes ? '?fixes=1' : ''}`),
   mbApply: (id, coverOnly) => fetch(`/api/album/${encodeURIComponent(id)}/mb${coverOnly ? '?titles=false&year=false' : ''}`, { method: 'POST' }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || r.status); return d; }),
@@ -265,7 +267,7 @@ export const api = {
 
 /* Einstellungen liegen im Browser und zusätzlich auf dem Server, damit jedes Gerät (und ein neuer Mac)
    dieselben hat. Beim Start gewinnt der Server. Spotify-/Tidal-Anmeldungen bleiben nur im Browser. */
-export const SYNCED = ['sort', 'filter', 'source', 'volume', 'rg', 'rgPre', 'xfade', 'xfAlbum', 'theme', 'stageMode', 'stageAuto', 'lyricsDe', 'cols', 'plSort', 'plView', 'tagMarks'];
+export const SYNCED = ['sort', 'filter', 'source', 'volume', 'rg', 'rgPre', 'xfade', 'xfAlbum', 'theme', 'stageMode', 'stageAuto', 'lyricsDe', 'cols', 'plSort', 'plView', 'tagMarks', 'searchScope', 'sortBy'];
 const pending = {};
 let pendingTimer;
 function pushSettings() {

@@ -7,7 +7,7 @@ Deine Musik in einer hellen, ruhigen App für MacBook und iPhone: FLAC-Alben und
 | Bereich | Funktionen |
 |---|---|
 | **Einlesen** | Liest alle FLAC- und MP3-Dateien, auch in Unterordnern (CD1/CD2, Disc 2 …). Alben werden über die Tags gebildet, nicht über Ordner. Dasselbe Album als FLAC und MP3 erscheint nur einmal, mit beiden Quellen. Sampler werden erkannt. Fehlende Tags werden aus Datei- und Ordnernamen ergänzt. Nur geänderte Dateien werden neu gelesen. Ist eine Festplatte nicht eingebunden, bleibt die Bibliothek erhalten. |
-| **Übersicht** | Alben (endlos scrollen), Interpreten, Jahre. Sortieren nach Interpret, Titel, Jahr, neu hinzugefügt. Filter nach Quelle. |
+| **Übersicht** | Alben (endlos scrollen), Interpreten, Jahre. Sortieren nach Interpret, Titel, Jahr, neu hinzugefügt (je Ansicht gemerkt; Sampler anfangs nach Titel, Solo-Alben nach Interpret). Filter nach Quelle. |
 | **Album** | Cover, Titelliste mit CDs, Quellenauswahl (FLAC oder MP3), Abspielen, Zufällig, Als Nächstes, Warteschlange. |
 | **Interpret** | Alle eigenen Alben und Auftritte auf Samplern. |
 | **Suche** | Interpreten, Alben und Titel; Umlaute egal („gronemeyer“ findet „Grönemeyer“). Treffer nach Quelle getrennt. |
@@ -66,13 +66,23 @@ Zurück auf nur privat: `sudo tailscale funnel --https=443 off` und danach wiede
 
 Unter „Klang“ (Mac: Seitenleiste, iPhone: Mehr) gibt es Lautstärkeangleich (ReplayGain aus den Tags; Titel ohne Angaben misst der Server selbst mit ffmpeg, Ergebnisse nur in der App-Datenbank) und Überblenden (2 bis 12 Sekunden, wahlweise nicht innerhalb eines Albums). Beides wirkt auf FLAC und MP3 am Mac. Auf dem iPhone lässt Safari das nicht zu, und Spotify-Titel spielt Spotify selbst ab.
 
+### Neuerscheinungen
+
+Unter „Neuerscheinungen“ (Mac: Seitenleiste, iPhone: Mehr) stehen neue und angekündigte Alben der Interpreten aus der eigenen Sammlung und der Spotify-Bibliothek, aus den letzten zwölf Monaten. Wer nur auf Samplern vorkommt, zählt nicht mit. Der Server fragt dafür zweimal am Tag MusicBrainz, bis zu 40 Interpreten je Anfrage. Neuauflagen älterer Alben erscheinen nicht, weil das Datum der ersten Veröffentlichung zählt.
+
+### Partymodus
+
+Knopf mit den vier Ecken in der Player-Leiste, Knopf „Partymodus“ auf der Wiedergabe-Seite oder Taste P: Cover, Titel und mitlaufender Liedtext (mit Übersetzung) groß im Vollbild, dazu ein Equalizer im Hintergrund. Leertaste und Pfeile steuern wie gewohnt, F wechselt zwischen Vollbild und Fenster, Esc beendet. Die Knöpfe erscheinen bei Mausbewegung. Der Equalizer folgt bei FLAC und MP3 der echten Musik; bei Spotify ist er nachgeahmt. Auf dem iPhone füllt der Partymodus den Bildschirm.
+
 ### Hörstatistik
 
 Unter „Hörstatistik“ (Mac: Seitenleiste, iPhone: Mehr) stehen die meistgespielten Lieder, Alben und Interpreten, lange nicht gehörte Alben und der Jahresrückblick. Ein Lied zählt nach 30 gehörten Sekunden, bei Titeln unter einer Minute nach der Hälfte. Gezählt wird, was in BulldogBeats läuft (FLAC, MP3 und Spotify), ab dem ersten Start dieser Version. Die Daten liegen nur in der App-Datenbank (`data/bulldogbeats.db`, Tabelle `plays`).
 
 ### Aufräumliste
 
-Zeigt Alben ohne Cover, ohne Jahr, mögliche Duplikate (gleiches Album unter anderem Namen, Titel doppelt im Album) und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
+Zeigt Alben ohne Cover, ohne Jahr, doppelte Alben, doppelte Titel im selben Album und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
+
+Doppelte Alben erkennt der Server an den Liedern (Titel und Länge) und am Namen, in allen eingelesenen Musikordnern. Je Fassung stehen Ordner, Format, Titelzahl und Größe da. Gelöscht wird nichts; gewollte Doppelungen lassen sich ausblenden (nur App-Datenbank).
 
 ### Mitwirkende und Fassungen
 

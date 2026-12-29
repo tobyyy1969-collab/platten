@@ -7,6 +7,8 @@ import * as importer from './importer.js';
 import { initCredits } from './credits.js';
 import { Listener } from './listen.js';
 import { createStats } from './stats.js';
+import { createReleases } from './neu.js';
+import { createParty } from './party.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -19,7 +21,7 @@ const mobile = () => matchMedia('(max-width: 820px)').matches;
 const nf = new Intl.NumberFormat('de-DE');
 
 const lib = { local: [], albums: [], byId: new Map(), byKey: new Map(), version: null };
-const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11), tags: store.get('tagFilter', 'alle'), marks: store.get('tagMarks', true) };
+const prefs = { filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11), tags: store.get('tagFilter', 'alle'), marks: store.get('tagMarks', true) };
 const COLS_MIN = 10, COLS_MAX = 20;
 /** Cover pro Reihe in der Übersicht (Mac): setzt die CSS-Variable und die Füllung des Schiebereglers. */
 function applyCols(n, input) {
@@ -176,12 +178,38 @@ function filtered(kind, cat) {
   return kind ? list.filter((a) => a.kind === kind && !catById(a.cat)) : list;
 }
 
+/** Titel zum Sortieren: „Vol. 2“, „Volume 2“ und „- Volume 2“ gelten als gleich, damit Reihen in der richtigen Folge stehen. */
+const titleKeys = new Map();
+function titleKey(t) {
+  t = String(t || '');
+  let k = titleKeys.get(t);
+  if (k === undefined) {
+    k = t.replace(/\b(volume|vol)\b\.?/gi, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || t;
+    titleKeys.set(t, k);
+  }
+  return k;
+}
+const byTitle = (a, b) => collator.compare(titleKey(a.title), titleKey(b.title)) || collator.compare(a.title, b.title);
+
 const SORTS = {
-  artist: { label: 'Interpret', fn: (a, b) => collator.compare(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || collator.compare(a.title, b.title) },
-  title: { label: 'Titel', fn: (a, b) => collator.compare(a.title, b.title) },
+  artist: { label: 'Interpret', fn: (a, b) => collator.compare(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || byTitle(a, b) },
+  title: { label: 'Titel', fn: (a, b) => byTitle(a, b) || (a.year || 0) - (b.year || 0) },
   year: { label: 'Jahr', fn: (a, b) => (a.year || 9999) - (b.year || 9999) || collator.compare(sortName(a.artist), sortName(b.artist)) },
   added: { label: 'Neu hinzugefügt', fn: (a, b) => (b.added || 0) - (a.added || 0) },
 };
+
+/** Sortierung je Ansicht: Sampler nach Titel, Solo-Alben nach Interpret (Jürgen 29.12.). Kategorien folgen ihrer Hauptart.
+ *  Eine eigene Wahl wird je Ansicht gemerkt (sortBy); „sort“ ist die frühere gemeinsame Einstellung. */
+const sortView = () => (current.view === 'kat' ? PARENT_VIEW[catById(current.arg)?.parent] || 'alben' : current.view);
+function sortOf(view = sortView()) {
+  const own = store.get('sortBy', {})?.[view];
+  if (SORTS[own]) return own;
+  if (view === 'sampler') return 'title';
+  if (view === 'solo') return 'artist';
+  const old = store.get('sort', 'artist');
+  return SORTS[old] ? old : 'artist';
+}
+const setSort = (k) => store.set('sortBy', { ...store.get('sortBy', {}), [sortView()]: k });
 
 /** Tag-Status eines Albums: fertig (im Tag-Editor gespeichert oder von Hand markiert), Lücken (Angaben fehlen) oder offen. */
 const GAP_LABEL = { cover: 'Cover', year: 'Jahr', genre: 'Genre', track: 'Titelnummern', artist: 'Interpret' };
@@ -263,19 +291,19 @@ async function route() {
   current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'sicherung', 'mitwirkende', 'statistik'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'sicherung', 'mitwirkende', 'statistik', 'neu'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
-  const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
+  const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view === 'jahre' ? 'alben' : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
   if (['playlist', 'playlists'].includes(r.view) || $('.nav-link.pl-item.active')) renderNavPlaylists();
   const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}`
     : r.view === 'playlists' && r.params.get('ordner') && $(`.nav-link.pl-folder[data-nav="plf:${CSS.escape(r.params.get('ordner'))}"]`) ? `plf:${r.params.get('ordner')}` : null;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (plKey || navKey)));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline', statistik: 'offline', sicherung: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline', statistik: 'offline', neu: 'offline', sicherung: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson, statistik: viewStats, sicherung: viewBackup };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson, statistik: viewStats, neu: viewReleases, sicherung: viewBackup };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -301,7 +329,7 @@ function libraryHeader(view, arg) {
   const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Ohne Unterkategorie</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}${manage}</div>`
     : manage ? `<div class="chips">${manage}</div>` : '';
   const catTools = cat ? `<div class="row cat-tools" style="gap:10px"><button class="btn" data-cat-rename>Umbenennen</button><button class="btn danger" data-cat-delete>Kategorie „${esc(cat.name)}“ löschen</button></div>` : '';
-  const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${prefs.sort === k}">${s.label}</button>`).join('')}</div>` : '';
+  const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${sortOf() === k}">${s.label}</button>`).join('')}</div>` : '';
   const fs = formatsInLibrary();
   const active = fs.includes(prefs.filter) ? prefs.filter : 'Alle';
   const filters = fs.length > 1 ? `<div class="chips"><span class="label">Quelle:</span>${['Alle', ...fs].map((f) => `<button class="chip" data-filter="${f}" aria-pressed="${active === f}">${f}</button>`).join('')}</div>` : '';
@@ -320,7 +348,7 @@ function libraryHeader(view, arg) {
 
 function bindHeader() {
   $$('[data-go]', content).forEach((b) => b.addEventListener('click', () => { location.hash = b.dataset.go; }));
-  $$('[data-sort]', content).forEach((b) => b.addEventListener('click', () => { prefs.sort = b.dataset.sort; store.set('sort', prefs.sort); memory.delete(current.key); route(); }));
+  $$('[data-sort]', content).forEach((b) => b.addEventListener('click', () => { setSort(b.dataset.sort); memory.delete(current.key); route(); }));
   $$('[data-filter]', content).forEach((b) => b.addEventListener('click', () => { prefs.filter = b.dataset.filter; store.set('filter', prefs.filter); memory.clear(); route(); }));
   $$('[data-tagf]', content).forEach((b) => b.addEventListener('click', () => { prefs.tags = b.dataset.tagf; store.set('tagFilter', prefs.tags); memory.delete(current.key); route(); }));
   content.querySelector('[data-marks]')?.addEventListener('click', () => { prefs.marks = !prefs.marks; store.set('tagMarks', prefs.marks); memory.delete(current.key); route(); });
@@ -870,7 +898,7 @@ const artistLinks = (names) => String(names || '').split(', ').filter(Boolean)
 const tdTile = (a, sub) => `<a class="tile" href="#/tidal/${encodeURIComponent(a.tidalId)}">${coverHtml(a, 300)}
   <span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(['Tidal'])}</a>`;
 const albumTile = (a, sub) => `<a class="tile${pick?.has(a.id) ? ' picked' : ''}" data-aid="${esc(a.id)}" href="#/album/${encodeURIComponent(a.id)}">${coverHtml(a, 300)}${tagMark(a)}
-  <span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(a.formats)}</a>`;
+  <span class="t1" title="${esc(a.title)}">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(a.formats)}</a>`;
 
 function emptyLibrary() {
   return `<div class="empty"><strong>Noch keine Musik gefunden.</strong><br>
@@ -894,7 +922,43 @@ function infiniteGrid(container, items, renderItem, initialCount) {
   const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) more(); }, { root: content, rootMargin: '1200px' });
   more(Math.max(CHUNK, initialCount || 0));
   io.observe(sentinel);
+  io.upTo = (i) => { if (i >= shown) more(i - shown + CHUNK); }; // bis zu diesem Eintrag aufbauen
   return io;
+}
+
+/** Buchstabenleiste: Klick (oder Wischen am iPhone) springt zum Buchstaben. items: Liste mit { letter } als Überschriften. */
+const ABC = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+function letterBar(grid, items, feed) {
+  const at = new Map();
+  items.forEach((it, i) => { if (it.letter && !at.has(it.letter)) at.set(it.letter, i); });
+  const bar = document.createElement('nav');
+  bar.className = 'abc';
+  bar.setAttribute('aria-label', 'Zu Buchstaben springen');
+  bar.innerHTML = ABC.map((l) => `<button data-l="${l}"${at.has(l) ? '' : ' disabled'} aria-label="${l === '#' ? 'Ziffern und Zeichen' : l}">${l}</button>`).join('');
+  grid.before(bar);
+  let last = null;
+  const go = (l) => {
+    if (!at.has(l)) return;
+    last = l;
+    $$('button', bar).forEach((b) => b.classList.toggle('on', b.dataset.l === l));
+    feed.upTo(at.get(l));
+    const head = grid.children[at.get(l)];
+    // Kacheln außerhalb des Bilds haben erst nur eine geschätzte Höhe: nach dem Aufbau nachrücken.
+    let n = 4;
+    const align = () => { if (last !== l || !head.isConnected) return; head.scrollIntoView({ block: 'start' }); if (--n) requestAnimationFrame(align); };
+    align();
+  };
+  // Wer selbst weiterscrollt, ist nicht mehr beim gewählten Buchstaben
+  const clear = () => { last = null; bar.querySelector('.on')?.classList.remove('on'); };
+  grid.addEventListener('wheel', clear, { passive: true });
+  grid.addEventListener('touchmove', clear, { passive: true });
+  bar.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.l); });
+  bar.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    const t = e.touches[0];
+    const l = document.elementFromPoint(t.clientX, t.clientY)?.closest?.('.abc button')?.dataset.l;
+    if (l && l !== last) go(l);
+  }, { passive: false });
 }
 
 async function viewLibrary(r, mem) {
@@ -919,7 +983,7 @@ async function viewLibrary(r, mem) {
   const grid = $('#grid');
 
   if (ALBUM_VIEWS.includes(view)) {
-    const sorted = list.slice().sort(SORTS[prefs.sort].fn);
+    const sorted = list.slice().sort(SORTS[sortOf()].fn);
     if (pick) pickGrid(grid, sorted);
     else infiniteGrid(grid, sorted, (a) => albumTile(a), mem?.count);
   } else if (view === 'interpreten') {
@@ -940,10 +1004,11 @@ async function viewLibrary(r, mem) {
       if (L !== letter) { letter = L; items.push({ letter: L }); }
       items.push(ar);
     }
-    infiniteGrid(grid, items, (it) => it.letter
+    const feed = infiniteGrid(grid, items, (it) => it.letter
       ? `<div class="letter">${esc(it.letter)}</div>`
-      : `<a class="tile artist-tile" href="#/interpret/${encodeURIComponent(it.name)}">${artistCircle(it.name, it.cover)}
+      : `<a class="tile artist-tile" href="#/interpret/${encodeURIComponent(it.name)}">${artistCover(it.name, it.cover)}
           <span class="t1">${esc(it.name)}</span><span class="t2">${it.n} ${it.n === 1 ? 'Album' : 'Alben'}</span></a>`, mem?.count);
+    if (artists.length) letterBar(grid, items, feed);
   } else {
     grid.remove();
     const groups = new Map();
@@ -958,7 +1023,7 @@ async function viewLibrary(r, mem) {
   }
 }
 
-function artistCircle(name, album) {
+function artistCover(name, album) {
   const [bg, fg] = colorsFor(name);
   const src = album ? coverSrc(album, 300) : '';
   const img = src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : '';
@@ -1783,7 +1848,19 @@ function tidalPrompt(what) {
 
 // ---------------------------------------------------------------- Suche
 
+// Wo gesucht wird: beides, nur eigene Mediathek (FLAC, MP3, gespeicherte Spotify-Alben) oder nur Spotify.
+const SCOPES = { beides: 'Beides', mediathek: 'Mediathek', spotify: 'Spotify' };
+const searchScope = () => { const s = store.get('searchScope', 'beides'); return SCOPES[s] ? s : 'beides'; };
+const showScope = () => $$('[data-scope]').forEach((s) => { s.value = searchScope(); });
+document.addEventListener('change', (e) => {
+  if (!e.target.matches?.('[data-scope]')) return;
+  store.set('searchScope', e.target.value);
+  showScope();
+  if (current.view === 'suche') viewSearch(parseHash());
+});
+
 let searchTimer;
+let searchRun = 0; // nur die jüngste Suche darf anzeigen
 function onSearchInput(value) {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
@@ -1798,21 +1875,31 @@ const trackRow = (t) => `<button class="track" data-id="${esc(t.id)}"><span clas
 async function viewSearch(r) {
   const q = r.params.get('q') || '';
   const key = r.key;
+  const run = ++searchRun;
+  const scope = searchScope();
+  const own = scope !== 'spotify', online = scope !== 'mediathek';
   if (!mobile() && document.activeElement !== $('#search')) $('#search').value = q;
   const box = `<div class="mobile-search" style="margin-bottom:18px"><label class="searchbox"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-    <input id="msearch" type="search" placeholder="Alben, Interpreten, Titel" value="${esc(q)}" autocomplete="off" aria-label="Suchen"></label></div>`;
-  if (!q.trim()) {
-    content.innerHTML = `${box}<h1 class="page">Suche</h1><p class="muted">Tippe einen Interpreten, ein Album oder einen Titel ein. ${mobile() ? '' : 'Mit ⌘F kommst du jederzeit ins Suchfeld.'}</p>`;
+    <input id="msearch" type="search" placeholder="Alben, Interpreten, Titel" value="${esc(q)}" autocomplete="off" aria-label="Suchen">
+    <select class="search-scope" data-scope aria-label="Wo suchen">${Object.entries(SCOPES).map(([k, l]) => `<option value="${k}"${k === scope ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>`;
+  // Das Suchfeld (iPhone) bleibt stehen, sonst verliert es bei jedem Ergebnis den Fokus.
+  const show = (html) => {
+    const old = content.querySelector('.mobile-search + .search-body');
+    if (old) { old.innerHTML = html; return; }
+    content.innerHTML = `${box}<div class="search-body">${html}</div>`;
     bindMobileSearch();
+  };
+  if (!q.trim()) {
+    show(`<h1 class="page">Suche</h1><p class="muted">Tippe einen Interpreten, ein Album oder einen Titel ein. ${mobile() ? '' : 'Mit ⌘F kommst du jederzeit ins Suchfeld.'}</p>`);
     return;
   }
-  const spQuery = spotify.isConnected() ? spotify.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
-  const tdQuery = tidal.isConnected() ? tidal.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
-  const [res, sp, td, ppl] = await Promise.all([api.search(q), spQuery, tdQuery, credits.find(q), lib.version ? null : loadLibrary()]);
-  if (current.key !== key) return;
+  const spQuery = online && spotify.isConnected() ? spotify.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
+  const tdQuery = scope === 'beides' && tidal.isConnected() ? tidal.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
+  const [res, sp, td, ppl] = await Promise.all([own ? api.search(q) : { albums: [], tracks: [] }, spQuery, tdQuery, own ? credits.find(q) : [], lib.version ? null : loadLibrary()]);
+  if (current.key !== key || run !== searchRun) return;
   const norm = (s) => String(s).toLocaleLowerCase('de').normalize('NFD').replace(/\p{M}/gu, '');
   const nq = norm(q);
-  const names = new Set(lib.albums.map((a) => a.artist).filter((n) => n !== VA && nq.split(/\s+/).every((w) => norm(n).includes(w))));
+  const names = new Set((own ? lib.albums : []).map((a) => a.artist).filter((n) => n !== VA && nq.split(/\s+/).every((w) => norm(n).includes(w))));
   for (const ar of sp?.artists?.items ?? []) if (ar) names.add(ar.name);
   for (const ar of td?.artists ?? []) names.add(ar.name);
   const artists = [...names].slice(0, 14);
@@ -1822,14 +1909,19 @@ async function viewSearch(r) {
     tr.forEach((t) => { tracksById.set(String(t.id), t); remember(t); });
     if (!al.length && !tr.length && !note) return '';
     return `<section class="result-group">
-      <div class="row"><span class="group-badge badge ${fmt}">${fmt}</span><span class="muted" style="font-size:13px">${note || `${al.length} ${al.length === 1 ? 'Album' : 'Alben'} · ${tr.length} Titel`}</span></div>
+      <div class="row"><span class="group-badge badge ${fmt}">${fmt}</span><span class="muted" style="font-size:13px">${note || `${al.length} ${al.length === 1 ? 'Album' : 'Alben'}${tr.length ? ` · ${tr.length} Titel` : ''}`}</span></div>
       ${al.length || tr.length ? `<div class="result-cols">
         <div class="grid">${al.slice(0, 12).map((a) => albumTile(a)).join('')}</div>
         <div class="tracks">${tr.map(trackRow).join('')}</div>
       </div>` : ''}</section>`;
   };
   let spGroup = '';
-  if (sp?.error) spGroup = group('Spotify', [], [], 'Spotify antwortet gerade nicht: ' + sp.error);
+  if (scope === 'spotify' && !spotify.isConnected()) spGroup = group('Spotify', [], [], 'Spotify ist nicht verbunden. Bitte zuerst verbinden oder im Suchfeld „Mediathek“ wählen.');
+  else if (scope === 'mediathek') {
+    // Bei Spotify gespeicherte Alben gehören zur Mediathek; was auch als Datei da ist, steht schon bei FLAC/MP3.
+    const words = nq.split(/\s+/).filter(Boolean);
+    spGroup = group('Spotify', lib.albums.filter((a) => a.formats.includes('Spotify') && !isLocal(a) && words.every((w) => norm(`${a.artist} ${a.title}`).includes(w))), []);
+  } else if (sp?.error) spGroup = group('Spotify', [], [], 'Spotify antwortet gerade nicht: ' + sp.error);
   else if (sp) {
     const al = (sp.albums?.items ?? []).filter(Boolean).map((s) => { const x = spotify.toAlbum(s); return lib.byKey.get(keyOf(x)) || x; });
     spGroup = group('Spotify', al, (sp.tracks?.items ?? []).filter(Boolean).map((t) => spotify.toTrack(t)));
@@ -1840,20 +1932,19 @@ async function viewSearch(r) {
   else if (td?.albums?.length) tdGroup = `<section class="result-group">
       <div class="row"><span class="group-badge badge Tidal">Tidal</span><span class="muted" style="font-size:13px">${td.albums.length} ${td.albums.length === 1 ? 'Album' : 'Alben'}</span></div>
       <div class="grid">${td.albums.map((a) => tdTile(a)).join('')}</div></section>`;
-  const body = [spGroup, local('FLAC'), local('MP3'), tdGroup].join('');
+  const body = (scope === 'mediathek' ? [local('FLAC'), local('MP3'), spGroup] : [spGroup, local('FLAC'), local('MP3'), tdGroup]).join('');
   const order = [spotify.isConnected() ? 'Spotify, dann FLAC, dann MP3' : 'FLAC, dann MP3 (Spotify ist nicht verbunden)', tidal.isConnected() ? ', dann Tidal' : ''].join('');
-  content.innerHTML = `${box}<div class="stack" style="gap:30px">
+  show(`<div class="stack" style="gap:30px">
     <div class="stack" style="gap:6px"><h1 class="page" style="font-size:30px">Ergebnisse für „${esc(q)}“</h1>
-      <span class="muted">Reihenfolge: ${order}. Alle Treffer werden gezeigt.</span></div>
+      <span class="muted">${scope === 'mediathek' ? 'Nur in deiner Mediathek gesucht.' : scope === 'spotify' ? 'Nur bei Spotify gesucht.' : `Reihenfolge: ${order}. Alle Treffer werden gezeigt.`}</span></div>
     ${artists.length ? `<section class="result-group"><h2 class="section" style="font-size:18px">Interpreten</h2><div class="chips">${artists.map((n) => `<a class="chip" href="#/interpret/${encodeURIComponent(n)}">${esc(n)}</a>`).join('')}</div></section>` : ''}
     ${credits.searchRow(ppl)}
     ${body || (artists.length || ppl.length ? '' : '<p class="muted">Nichts gefunden.</p>')}
-  </div>`;
+  </div>`);
   $$('.track', content).forEach((b) => b.addEventListener('click', () => {
     const t = tracksById.get(b.dataset.id);
     if (t) player.playList([t], 0);
   }));
-  bindMobileSearch();
   markPlaying();
 }
 
@@ -1902,6 +1993,7 @@ function viewPlayer(r) {
         ${t.album_id ? `<a href="#/album/${encodeURIComponent(t.album_id)}" class="muted">${esc(t.album || '')}${t.year ? ' · ' + t.year : ''}</a>` : ''}
       </div>
       <div class="row"><span class="badge ${esc(t.format)}">${esc(t.format)}</span><span class="muted" style="font-size:12.5px">${where}</span>
+        <button class="link" data-party>Partymodus</button>
         <button class="link" data-tmenu="${esc(t.id)}" style="margin-left:auto">＋ Zur Playlist</button></div>
       ${t.source !== 'spotify' && soundSupported ? `<a class="muted sound-link" href="#/klang">Klang: ${{ auto: 'Lautstärke angeglichen', track: 'Lautstärke je Titel', album: 'Lautstärke je Album', off: 'ohne Angleich' }[player.sound.rg]}${player.sound.xf ? ` · ${player.sound.xf} s Überblenden` : ''}</a>` : ''}
       <div class="np-controls">
@@ -1921,6 +2013,7 @@ function viewPlayer(r) {
   $$('[data-pos]', content).forEach((b) => b.addEventListener('click', () => player.jump(+b.dataset.pos)));
   content.querySelector('[data-close]')?.addEventListener('click', () => history.length > 1 ? history.back() : (location.hash = '#/alben'));
   content.querySelector('[data-device]')?.addEventListener('click', pickDevice);
+  content.querySelector('[data-party]').onclick = () => party.open();
   content.querySelector('[data-prev]').onclick = () => player.prev();
   content.querySelector('[data-next]').onclick = () => player.next();
   content.querySelector('[data-play]').onclick = () => player.toggle();
@@ -1997,6 +2090,31 @@ function updateLyric() {
   lastLyric = now;
   if (now && !box.matches(':hover')) now.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
+
+// ---------------------------------------------------------------- Partymodus (party.js)
+
+/** Liedtext für den Partymodus. `early` bekommt den Originaltext schon, während die Übersetzung noch lädt. */
+async function partyLyrics(t, early) {
+  let d = lyricsCache.get(t.id);
+  if (!d) {
+    d = await api.lyrics({ artist: t.artist, title: t.title, album: t.album || '', duration: Math.round(t.duration || 0), track: t.source === 'spotify' ? '' : t.id });
+    if (!d.error) lyricsCache.set(t.id, d);
+  }
+  if (!d.found || !(d.synced || d.plain)) return null;
+  const build = () => {
+    const de = showDe() && Array.isArray(d.trans?.lines) ? d.trans.lines : [];
+    const lines = lyricLines(d).map((l, i) => ({ ...l, de: de[i] || '' }));
+    return { synced: !!d.synced, lines: d.synced ? lines.filter((l) => l.t != null && l.text) : lines };
+  };
+  if (showDe() && !d.trans) {
+    early(build());
+    const tr = await api.lyricsDe(t.artist, t.title).catch(() => null);
+    if (tr && !tr.error) d.trans = tr;
+  }
+  return build();
+}
+const party = createParty({ player, albumFor, lyrics: partyLyrics, showDe, setDe: (on) => store.set('lyricsDe', on), toast });
+$('#btn-party').onclick = () => party.open();
 
 // ---------------------------------------------------------------- Bühne: das laufende Lied im Kopf der Playlist-Seite
 // Füllt die freie Fläche rechts neben dem Playlist-Titel (Jürgen 06.12.2026, Variante „Alles umschaltbar“):
@@ -3479,13 +3597,14 @@ async function lockedPlaylist(id) {
 function viewOffline() {
   content.innerHTML = `<h1 class="page">Mehr</h1>
     <div class="stack" style="gap:10px;max-width:560px;margin-bottom:28px">
+      <a class="box more-link" href="#/neu"><b>Neuerscheinungen</b><span class="muted">Neue und angekündigte Alben deiner Interpreten</span></a>
       <a class="box more-link" href="#/mitwirkende"><b>Mitwirkende</b><span class="muted">Komponisten, Musiker und Produzenten in deiner Sammlung</span></a>
       <a class="box more-link" href="#/statistik"><b>Hörstatistik</b><span class="muted">Meistgespielt, lange nicht gehört und Jahresrückblick</span></a>
       <a class="box more-link" href="#/musikordner"><b>Musikordner</b><span class="muted">Welche Ordner auf dem Server eingelesen werden</span></a>
       <a class="box more-link" href="#/spotifyordner"><b>Spotify-Ordner</b><span class="muted">Eigene Titel für die Spotify-App bereitstellen, auch unterwegs am iPhone</span></a>
       <button class="box more-link" data-manage-cats style="text-align:left"><b>Kategorien</b><span class="muted">Eigene Kategorien wie „Solo Deutsch“ umbenennen oder löschen</span></button>
       <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
-      <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, Duplikate, kaputte Dateien</span></a>
+      <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, doppelte Alben, kaputte Dateien</span></a>
       <a class="box more-link" href="#/sicherung"><b>Sicherung</b><span class="muted">Meine Änderungen, nächtliche Sicherung und Cloud</span></a>
     </div>
     <h2 class="sec">Offline</h2><div class="empty" style="text-align:left;padding:0">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
@@ -3495,8 +3614,14 @@ function viewOffline() {
 
 // ---------------------------------------------------------------- Hörstatistik (stats.js)
 
-const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCircle, artistLinks, menuBtn, remember, markPlaying, loadLibrary,
+const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCover, artistLinks, menuBtn, remember, markPlaying, loadLibrary,
   isCurrent: (key) => current.key === key });
+
+// ---------------------------------------------------------------- Neuerscheinungen (neu.js)
+
+const viewReleases = createReleases({ content, lib, keyOf, albumTile, loadLibrary, toast, isCurrent: (key) => current.key === key,
+  findOnSpotify: (a) => (spotify.isConnected() ? findOnSpotify(a) : null), canSearch: () => searchScope() !== 'mediathek' && (spotify.isConnected() || tidal.isConnected()),
+  spotifyArtists: () => [...new Set(lib.albums.filter((a) => a.id.startsWith('sp:') && a.artist !== VA).map((a) => a.artist))] });
 
 // ---------------------------------------------------------------- Klang: Lautstärkeangleich und Überblenden
 
@@ -3672,35 +3797,54 @@ async function viewSpotifyFolder(r) {
 
 // ---------------------------------------------------------------- Aufräumliste
 
-const CLEAN_TABS = [['no_cover', 'Ohne Cover'], ['no_year', 'Ohne Jahr'], ['dups', 'Duplikate'], ['bad_files', 'Nicht lesbar']];
+const DUP_LEVELS = [
+  ['same', 'Doppelt vorhanden', 'Dieselben Lieder liegen mehrmals im selben Format auf der Platte.'],
+  ['format', 'Als FLAC und als MP3', 'Dasselbe Album in beiden Formaten.'],
+  ['maybe', 'Vielleicht doppelt', 'Gleicher Name, aber nur ein Teil der Lieder ist gleich: eine andere Ausgabe oder eine unvollständige Kopie.'],
+  ['split', 'Gleicher Name, andere Lieder', 'Vielleicht ist ein Album auf zwei Ordner verteilt, vielleicht sind es wirklich verschiedene Alben.'],
+];
+const CLEAN_TABS = [['no_cover', 'Ohne Cover'], ['no_year', 'Ohne Jahr'], ['dup_albums', 'Doppelte Alben'], ['dup_tracks', 'Doppelte Titel'], ['bad_files', 'Nicht lesbar']];
 
 async function viewCleanup(r) {
-  const tab = r.params.get('tab') || 'no_cover';
+  const wanted = r.params.get('tab') || 'no_cover';
+  const tab = CLEAN_TABS.some(([k]) => k === wanted) ? wanted : 'dup_albums';
   content.innerHTML = '<h1 class="page">Aufräumliste</h1><p class="muted">Wird zusammengestellt …</p>';
   const d = await fetch('/api/cleanup').then((x) => { if (!x.ok) throw new Error(x.status); return x.json(); });
   if (current.view !== 'aufraeumen') return;
-  const count = { no_cover: d.no_cover.length, no_year: d.no_year.length, dups: d.dup_albums.length + d.dup_tracks.length, bad_files: d.bad_files.length };
+  const count = { no_cover: d.no_cover.length, no_year: d.no_year.length, dup_albums: d.dup_albums.filter((g) => !g.ignored).length, dup_tracks: d.dup_tracks.length, bad_files: d.bad_files.length };
   const tagLink = (id) => `<a class="btn" href="#/tags/${encodeURIComponent(id)}">Tags bearbeiten</a>`;
   const albumRow = (a, extra = '') => `<div class="clean-row">
       <a href="#/album/${encodeURIComponent(a.id)}" class="clean-cover">${coverHtml(a, 120)}</a>
       <div class="clean-main"><a href="#/album/${encodeURIComponent(a.id)}"><b>${esc(a.title)}</b></a>
         <span class="muted">${esc(a.artist)}${a.year ? ` · ${a.year}` : ''} · ${a.tracks} Titel · ${esc((a.formats || []).join(', '))}</span>${extra}</div>
       <div class="clean-act">${tagLink(a.id)}</div></div>`;
+  const mb = (n) => n >= 1e9 ? `${(n / 1e9).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : `${nf.format(Math.max(1, Math.round(n / 1e6)))} MB`;
+  const dupGroup = (g) => `<div class="clean-group dup">${g.copies.map((a) => albumRow({ ...a, formats: [a.formats[0] + (a.quality ? ` ${a.quality}` : '')] },
+      `<span class="dup-path">${a.paths.map(esc).join('<br>')}</span>
+       <span class="muted">${mb(a.size)}${a.best ? ' <span class="badge dup-best">Beste Fassung</span>' : ''}${a.other ? ' <span class="badge foreign">weicht ab</span>' : ''}</span>`)).join('')}
+      <div class="dup-foot"><span class="muted">${g.identical ? 'Alle Dateien sind gleich groß, sehr wahrscheinlich eine reine Kopie.' : ''}</span>
+        <button class="btn" data-dup="${g.key}" data-ignore="${g.ignored ? '' : '1'}">${g.ignored ? 'Wieder anzeigen' : 'So gewollt, ausblenden'}</button></div></div>`;
   const empty = (msg) => `<div class="empty">${msg}</div>`;
   const hint = {
     no_cover: 'Tipp: Im Tag-Editor kannst du ein Cover hochladen oder es von MusicBrainz holen.',
     no_year: 'Tipp: Im Tag-Editor trägt „Titel und Jahr von MusicBrainz eintragen“ das Jahr oft gleich ein.',
-    dups: 'Gleiche Alben unter leicht anderem Namen, und Titel, die im selben Album doppelt liegen (z. B. „01.flac“ und „01 (1).flac“). Die Dateien bleiben unangetastet, löschen musst du selbst.',
+dup_albums: 'Alben, die in deinen eingelesenen Musikordnern mehrfach liegen, auch unter anderem Namen. Verglichen werden die Lieder und ihre Länge. Die App löscht nichts: Den überflüssigen Ordner entfernst du selbst und klickst danach auf „Neu einlesen“.',
+    dup_tracks: 'Titel, die im selben Album doppelt liegen (z. B. „01.flac“ und „01 (1).flac“). Die Dateien bleiben unangetastet, löschen musst du selbst.',
     bad_files: 'Diese Dateien ließen sich beim Einlesen oder beim Messen der Lautstärke nicht (ganz) lesen. Oft hilft nur, das Album neu zu rippen oder neu herunterzuladen.',
   }[tab];
   const panes = {
     no_cover: () => d.no_cover.length ? d.no_cover.map((a) => albumRow(a)).join('') : empty('Alle Alben haben ein Cover.'),
     no_year: () => d.no_year.length ? d.no_year.map((a) => albumRow(a)).join('') : empty('Alle Alben haben ein Jahr.'),
-    dups: () => {
-      const groups = d.dup_albums.map((g) => `<div class="clean-group"><span class="kicker">Gleiches Album, ${g.length}×</span>${g.map((a) => albumRow(a)).join('')}</div>`).join('');
-      const tracks = d.dup_tracks.map((a) => albumRow(a, `<ul class="clean-files">${a.files.map((fs) => `<li><b>${esc(fs[0].title)}</b> <span class="muted">${fs.length}× (${fs.map((f) => esc(f.file)).join(', ')})</span></li>`).join('')}</ul>`)).join('');
-      return (groups || tracks) ? groups + (tracks ? `<div class="clean-group"><span class="kicker">Titel doppelt im Album</span>${tracks}</div>` : '') : empty('Keine Duplikate gefunden.');
+    dup_albums: () => {
+      const shown = d.dup_albums.filter((g) => !g.ignored), hidden = d.dup_albums.filter((g) => g.ignored);
+      const secs = DUP_LEVELS.map(([lv, name, text]) => {
+        const gs = shown.filter((g) => g.level === lv);
+        return gs.length ? `<section class="dup-sec"><h2 class="sec">${name} <span class="muted">${nf.format(gs.length)}</span></h2><p class="muted">${text}</p>${gs.map(dupGroup).join('')}</section>` : '';
+      }).join('');
+      return (secs || empty('Keine doppelten Alben gefunden.'))
+        + (hidden.length ? `<details class="dup-hidden"><summary>Ausgeblendet <span class="muted">${nf.format(hidden.length)}</span></summary>${hidden.map(dupGroup).join('')}</details>` : '');
     },
+    dup_tracks: () => d.dup_tracks.length ? d.dup_tracks.map((a) => albumRow(a, `<ul class="clean-files">${a.files.map((fs) => `<li><b>${esc(fs[0].title)}</b> <span class="muted">${fs.length}× (${fs.map((f) => esc(f.file)).join(', ')})</span></li>`).join('')}</ul>`)).join('') : empty('Keine doppelten Titel gefunden.'),
     bad_files: () => d.bad_files.length ? d.bad_files.map((b) => `<div class="clean-row">
         <div class="clean-main"><b class="clean-file">${esc(b.file)}</b>
           ${b.errors.map((x) => `<span class="muted">${x.kind === 'tags' ? 'Tags nicht lesbar' : 'Ton nicht (ganz) lesbar'}: ${esc(x.error)}</span>`).join('')}
@@ -3712,6 +3856,15 @@ async function viewCleanup(r) {
     <div class="seg" role="group" aria-label="Liste" style="margin:4px 0 14px;flex-wrap:wrap">${CLEAN_TABS.map(([k, l]) => `<button data-ctab="${k}" aria-pressed="${k === tab}">${l} <span class="muted">${nf.format(count[k])}</span></button>`).join('')}</div>
     <p class="muted" style="margin:0 0 16px;max-width:720px;line-height:1.55">${hint}${tab === 'bad_files' && ld?.pending ? ` Der Server prüft noch etwa ${nf.format(ld.pending)} Titel.` : ''}</p>
     <div class="clean-list">${panes[tab]()}</div>`;
+  $$('[data-dup]', content).forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try {
+      const res = await fetch('/api/cleanup/dup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: b.dataset.dup, ignore: !!b.dataset.ignore }) });
+      if (!res.ok) throw new Error(`Fehler ${res.status}`);
+      const y = content.scrollTop;
+      if (current.view === 'aufraeumen') { await viewCleanup(r); content.scrollTop = y; }
+    } catch (e) { toast('Ausblenden: ' + e.message); b.disabled = false; }
+  }));
   $$('[data-ctab]', content).forEach((b) => b.addEventListener('click', () => { location.hash = `#/aufraeumen?tab=${b.dataset.ctab}`; }));
 }
 
@@ -4246,6 +4399,7 @@ vol.oninput = () => { player.setVolume(vol.value / 100); vol.style.setProperty('
 
 // ---------------------------------------------------------------- Suche, Tastatur, Zurück, Spotify-Knöpfe
 
+showScope();
 $('#search').addEventListener('input', (e) => onSearchInput(e.target.value));
 $('#search').addEventListener('focus', () => { if (current.view !== 'suche' && $('#search').value) onSearchInput($('#search').value); });
 /* Hell (Vinyl-Rot) oder dunkel (Mitternacht & Kupfer). Ohne Wahl folgt die App dem Gerät. */
@@ -4328,7 +4482,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  const typing = e.target.closest('input, textarea, [contenteditable]') && e.target.type !== 'range';
+  const typing = e.target.closest('input, textarea, select, [contenteditable]') && e.target.type !== 'range';
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
     e.preventDefault();
     closeSheet();
