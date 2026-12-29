@@ -7,7 +7,7 @@ Deine Musik in einer hellen, ruhigen App für MacBook und iPhone: FLAC-Alben und
 | Bereich | Funktionen |
 |---|---|
 | **Einlesen** | Liest alle FLAC- und MP3-Dateien, auch in Unterordnern (CD1/CD2, Disc 2 …). Alben werden über die Tags gebildet, nicht über Ordner. Dasselbe Album als FLAC und MP3 erscheint nur einmal, mit beiden Quellen. Sampler werden erkannt. Fehlende Tags werden aus Datei- und Ordnernamen ergänzt. Nur geänderte Dateien werden neu gelesen. Ist eine Festplatte nicht eingebunden, bleibt die Bibliothek erhalten. |
-| **Übersicht** | Alben (endlos scrollen), Interpreten, Jahre. Sortieren nach Interpret, Titel, Jahr, neu hinzugefügt. Filter nach Quelle. |
+| **Übersicht** | Alben (endlos scrollen), Interpreten, Jahre. Sortieren nach Interpret, Titel, Jahr, neu hinzugefügt (je Ansicht gemerkt; Sampler anfangs nach Titel, Solo-Alben nach Interpret). Filter nach Quelle. |
 | **Album** | Cover, Titelliste mit CDs, Quellenauswahl (FLAC oder MP3), Abspielen, Zufällig, Als Nächstes, Warteschlange. |
 | **Interpret** | Alle eigenen Alben und Auftritte auf Samplern. |
 | **Suche** | Interpreten, Alben und Titel; Umlaute egal („gronemeyer“ findet „Grönemeyer“). Treffer nach Quelle getrennt. |

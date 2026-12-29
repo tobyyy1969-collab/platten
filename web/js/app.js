@@ -19,7 +19,7 @@ const mobile = () => matchMedia('(max-width: 820px)').matches;
 const nf = new Intl.NumberFormat('de-DE');
 
 const lib = { local: [], albums: [], byId: new Map(), byKey: new Map(), version: null };
-const prefs = { sort: store.get('sort', 'artist'), filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11), tags: store.get('tagFilter', 'alle'), marks: store.get('tagMarks', true) };
+const prefs = { filter: store.get('filter', 'Alle'), source: store.get('source', {}), cols: store.get('cols', 11), tags: store.get('tagFilter', 'alle'), marks: store.get('tagMarks', true) };
 const COLS_MIN = 10, COLS_MAX = 20;
 /** Cover pro Reihe in der Übersicht (Mac): setzt die CSS-Variable und die Füllung des Schiebereglers. */
 function applyCols(n, input) {
@@ -176,12 +176,38 @@ function filtered(kind, cat) {
   return kind ? list.filter((a) => a.kind === kind && !catById(a.cat)) : list;
 }
 
+/** Titel zum Sortieren: „Vol. 2“, „Volume 2“ und „- Volume 2“ gelten als gleich, damit Reihen in der richtigen Folge stehen. */
+const titleKeys = new Map();
+function titleKey(t) {
+  t = String(t || '');
+  let k = titleKeys.get(t);
+  if (k === undefined) {
+    k = t.replace(/\b(volume|vol)\b\.?/gi, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || t;
+    titleKeys.set(t, k);
+  }
+  return k;
+}
+const byTitle = (a, b) => collator.compare(titleKey(a.title), titleKey(b.title)) || collator.compare(a.title, b.title);
+
 const SORTS = {
-  artist: { label: 'Interpret', fn: (a, b) => collator.compare(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || collator.compare(a.title, b.title) },
-  title: { label: 'Titel', fn: (a, b) => collator.compare(a.title, b.title) },
+  artist: { label: 'Interpret', fn: (a, b) => collator.compare(sortName(a.artist), sortName(b.artist)) || (a.year || 0) - (b.year || 0) || byTitle(a, b) },
+  title: { label: 'Titel', fn: (a, b) => byTitle(a, b) || (a.year || 0) - (b.year || 0) },
   year: { label: 'Jahr', fn: (a, b) => (a.year || 9999) - (b.year || 9999) || collator.compare(sortName(a.artist), sortName(b.artist)) },
   added: { label: 'Neu hinzugefügt', fn: (a, b) => (b.added || 0) - (a.added || 0) },
 };
+
+/** Sortierung je Ansicht: Sampler nach Titel, Solo-Alben nach Interpret (Jürgen 29.12.). Kategorien folgen ihrer Hauptart.
+ *  Eine eigene Wahl wird je Ansicht gemerkt (sortBy); „sort“ ist die frühere gemeinsame Einstellung. */
+const sortView = () => (current.view === 'kat' ? PARENT_VIEW[catById(current.arg)?.parent] || 'alben' : current.view);
+function sortOf(view = sortView()) {
+  const own = store.get('sortBy', {})?.[view];
+  if (SORTS[own]) return own;
+  if (view === 'sampler') return 'title';
+  if (view === 'solo') return 'artist';
+  const old = store.get('sort', 'artist');
+  return SORTS[old] ? old : 'artist';
+}
+const setSort = (k) => store.set('sortBy', { ...store.get('sortBy', {}), [sortView()]: k });
 
 /** Tag-Status eines Albums: fertig (im Tag-Editor gespeichert oder von Hand markiert), Lücken (Angaben fehlen) oder offen. */
 const GAP_LABEL = { cover: 'Cover', year: 'Jahr', genre: 'Genre', track: 'Titelnummern', artist: 'Interpret' };
@@ -301,7 +327,7 @@ function libraryHeader(view, arg) {
   const catChips = subs.length ? `<div class="chips"><span class="label">Kategorie:</span><button class="chip" data-go="#/${parentView}" aria-pressed="${!cat}">Ohne Unterkategorie</button>${subs.map((c) => `<button class="chip" data-go="#/kat/${c.id}" aria-pressed="${cat?.id === c.id}">${esc(c.name)}</button>`).join('')}${manage}</div>`
     : manage ? `<div class="chips">${manage}</div>` : '';
   const catTools = cat ? `<div class="row cat-tools" style="gap:10px"><button class="btn" data-cat-rename>Umbenennen</button><button class="btn danger" data-cat-delete>Kategorie „${esc(cat.name)}“ löschen</button></div>` : '';
-  const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${prefs.sort === k}">${s.label}</button>`).join('')}</div>` : '';
+  const sortChips = albumView ? `<div class="chips"><span class="label">Sortieren:</span>${Object.entries(SORTS).map(([k, s]) => `<button class="chip" data-sort="${k}" aria-pressed="${sortOf() === k}">${s.label}</button>`).join('')}</div>` : '';
   const fs = formatsInLibrary();
   const active = fs.includes(prefs.filter) ? prefs.filter : 'Alle';
   const filters = fs.length > 1 ? `<div class="chips"><span class="label">Quelle:</span>${['Alle', ...fs].map((f) => `<button class="chip" data-filter="${f}" aria-pressed="${active === f}">${f}</button>`).join('')}</div>` : '';
@@ -320,7 +346,7 @@ function libraryHeader(view, arg) {
 
 function bindHeader() {
   $$('[data-go]', content).forEach((b) => b.addEventListener('click', () => { location.hash = b.dataset.go; }));
-  $$('[data-sort]', content).forEach((b) => b.addEventListener('click', () => { prefs.sort = b.dataset.sort; store.set('sort', prefs.sort); memory.delete(current.key); route(); }));
+  $$('[data-sort]', content).forEach((b) => b.addEventListener('click', () => { setSort(b.dataset.sort); memory.delete(current.key); route(); }));
   $$('[data-filter]', content).forEach((b) => b.addEventListener('click', () => { prefs.filter = b.dataset.filter; store.set('filter', prefs.filter); memory.clear(); route(); }));
   $$('[data-tagf]', content).forEach((b) => b.addEventListener('click', () => { prefs.tags = b.dataset.tagf; store.set('tagFilter', prefs.tags); memory.delete(current.key); route(); }));
   content.querySelector('[data-marks]')?.addEventListener('click', () => { prefs.marks = !prefs.marks; store.set('tagMarks', prefs.marks); memory.delete(current.key); route(); });
@@ -870,7 +896,7 @@ const artistLinks = (names) => String(names || '').split(', ').filter(Boolean)
 const tdTile = (a, sub) => `<a class="tile" href="#/tidal/${encodeURIComponent(a.tidalId)}">${coverHtml(a, 300)}
   <span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(['Tidal'])}</a>`;
 const albumTile = (a, sub) => `<a class="tile${pick?.has(a.id) ? ' picked' : ''}" data-aid="${esc(a.id)}" href="#/album/${encodeURIComponent(a.id)}">${coverHtml(a, 300)}${tagMark(a)}
-  <span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(a.formats)}</a>`;
+  <span class="t1" title="${esc(a.title)}">${esc(a.title)}</span><span class="t2">${esc(sub ?? `${a.artist}${a.year ? ' · ' + a.year : ''}`)}</span>${badges(a.formats)}</a>`;
 
 function emptyLibrary() {
   return `<div class="empty"><strong>Noch keine Musik gefunden.</strong><br>
@@ -955,7 +981,7 @@ async function viewLibrary(r, mem) {
   const grid = $('#grid');
 
   if (ALBUM_VIEWS.includes(view)) {
-    const sorted = list.slice().sort(SORTS[prefs.sort].fn);
+    const sorted = list.slice().sort(SORTS[sortOf()].fn);
     if (pick) pickGrid(grid, sorted);
     else infiniteGrid(grid, sorted, (a) => albumTile(a), mem?.count);
   } else if (view === 'interpreten') {
