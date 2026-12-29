@@ -108,7 +108,9 @@ def _copies(con) -> list[dict]:
                 songs.append(s)
         dirs = sorted({t["dir"] for t in ts})
         out.append({"album_id": aid, "dir": ad, "format": fmt, "songs": songs, "rows": ts,
-                    "name": (_loose(a["artist"]), _loose(a["title"])), "album": a,
+                    "album": a,
+                    # Sampler heißen beim Interpreten mal "Various", mal "Verschiedene", mal wie die Reihe
+                    "name": ("" if a["compilation"] or scanner.is_various(a["artist"]) else _loose(a["artist"]), _loose(a["title"])),
                     "paths": [_shown_path(d) for d in (dirs if len(dirs) <= 4 else [os.path.commonpath(dirs)])],
                     # vergleichbare Güte: FLAC vor MP3, dann Bittiefe/Abtastrate bzw. Bitrate
                     "grade": (1, Counter(t["bitdepth"] or 16 for t in ts).most_common(1)[0][0],
@@ -126,7 +128,7 @@ def _pairs(copies: list[dict]) -> set[tuple[int, int]]:
         by_name[c["name"]].append(i)
         for s in c["songs"]:
             if s["key"]:
-                by_song[(s["key"], s["artist"])].add(i)
+                by_song[s["key"]].add(i)  # ohne Interpret: der ist bei Samplern oft verschieden eingetragen
     for ix in by_name.values():
         pairs.update((a, b) for n, a in enumerate(ix) for b in ix[n + 1:])
     common: Counter = Counter()
