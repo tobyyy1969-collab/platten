@@ -76,7 +76,9 @@ Unter „Hörstatistik“ (Mac: Seitenleiste, iPhone: Mehr) stehen die meistgesp
 
 ### Aufräumliste
 
-Zeigt Alben ohne Cover, ohne Jahr, mögliche Duplikate (gleiches Album unter anderem Namen, Titel doppelt im Album) und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
+Zeigt Alben ohne Cover, ohne Jahr, doppelte Alben, doppelte Titel im selben Album und Dateien, die sich nicht lesen lassen, jeweils mit Sprung in den Tag-Editor.
+
+Doppelte Alben erkennt der Server an den Liedern (Titel und Länge) und am Namen, in allen eingelesenen Musikordnern. Je Fassung stehen Ordner, Format, Titelzahl und Größe da. Gelöscht wird nichts; gewollte Doppelungen lassen sich ausblenden (nur App-Datenbank).
 
 ### Mitwirkende und Fassungen
 

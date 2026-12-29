@@ -18,7 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, backup, changelog, config, credits, db, folders, loudness, lyrics, musicbrainz, playlists, releases, scanner, spotifyquelle, stats, tagwrite
+from . import access, backup, changelog, config, credits, db, duplicates, folders, loudness, lyrics, musicbrainz, playlists, releases, scanner, spotifyquelle, stats, tagwrite
 from .body import json_body, raw_body
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1111,16 +1111,12 @@ def cleanup():
     no_cover = [brief(r) for r in albums if not (r["cover_path"] or r["cover_track"] or (ov.get(r["id"]) or {}).get("cover"))]
     no_year = [brief(r) for r in albums if not (r["year"] or (ov.get(r["id"]) or {}).get("year"))]
 
-    # Duplikate 1: dasselbe Album unter leicht anderem Namen (z. B. "Kaiser, Roland" / "Roland Kaiser")
-    loose = lambda s: " ".join(sorted(scanner.norm(s).split()))
-    by_key: dict[tuple, list] = {}
-    for r in albums:
-        by_key.setdefault((loose(r["artist"]), loose(r["title"])), []).append(r)
-    dup_albums = [[brief(r) for r in g] for g in by_key.values() if len(g) > 1]
+    # Duplikate 1: Alben, die mehrfach auf der Platte liegen
+    dup_albums, dup_where = duplicates.find(brief)
 
     # Duplikate 2: Titel doppelt im selben Album (gleiche CD, gleicher Titel, gleiches Format)
     seen: dict[tuple, list] = {}
-    for t in con.execute("SELECT id, path, album_id, format, disc, track, title, artist FROM tracks WHERE album_id IS NOT NULL"):
+    for t in con.execute("SELECT id, path, dir, album_id, format, disc, track, title, artist FROM tracks WHERE album_id IS NOT NULL"):
         title = _DUP_SUFFIX.sub("", scanner.norm(t["title"]))
         seen.setdefault((t["album_id"], t["format"], t["disc"] or 1, title, scanner.norm(t["artist"])), []).append(t)
     names = {r["id"]: r for r in all_albums}
@@ -1128,6 +1124,9 @@ def cleanup():
     for (aid, fmt, disc, _, _a), ts in seen.items():
         if len(ts) < 2 or aid not in names or names[aid]["kind"] == "single":
             continue
+        dirs = {scanner.album_dir(t["dir"]) for t in ts}
+        if len(dirs) == len(ts) and len({dup_where.get((aid, d, fmt), d) for d in dirs}) == 1:
+            continue  # das ganze Album liegt doppelt, steht schon unter "Doppelte Alben"
         entry = dup_tracks.setdefault(aid, brief(names[aid], files=[]))
         entry["files"].append([{"id": t["id"], "title": t["title"], "track": t["track"], "disc": disc, "format": fmt,
                                 "file": os.path.basename(t["path"])} for t in ts])
@@ -1157,9 +1156,19 @@ def cleanup():
         b["album"] = f'{a["artist"]} – {a["title"]}' if a else None
     key = lambda a: (scanner.norm(a["artist"]), scanner.norm(a["title"]))
     return {"no_cover": sorted(no_cover, key=key), "no_year": sorted(no_year, key=key),
-            "dup_albums": sorted(dup_albums, key=lambda g: key(g[0])),
+            "dup_albums": sorted(dup_albums, key=lambda g: key(g["copies"][0])),
             "dup_tracks": sorted(dup_tracks.values(), key=key), "bad_files": bad,
             "loudness": {**loudness.state}}
+
+
+@app.post("/api/cleanup/dup")
+def cleanup_dup(body: dict = Depends(json_body)):
+    """Gruppe doppelter Alben ausblenden („so gewollt“) oder wieder zeigen."""
+    key = body.get("key")
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{16}", key):
+        raise HTTPException(400, "Ungültige Anfrage")
+    duplicates.ignore(key, bool(body.get("ignore")))
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- Einstellungen (für alle Geräte)
