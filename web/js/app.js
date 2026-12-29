@@ -3485,7 +3485,7 @@ function viewOffline() {
       <a class="box more-link" href="#/spotifyordner"><b>Spotify-Ordner</b><span class="muted">Eigene Titel für die Spotify-App bereitstellen, auch unterwegs am iPhone</span></a>
       <button class="box more-link" data-manage-cats style="text-align:left"><b>Kategorien</b><span class="muted">Eigene Kategorien wie „Solo Deutsch“ umbenennen oder löschen</span></button>
       <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
-      <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, Duplikate, kaputte Dateien</span></a>
+      <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, doppelte Alben, kaputte Dateien</span></a>
       <a class="box more-link" href="#/sicherung"><b>Sicherung</b><span class="muted">Meine Änderungen, nächtliche Sicherung und Cloud</span></a>
     </div>
     <h2 class="sec">Offline</h2><div class="empty" style="text-align:left;padding:0">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
@@ -3672,35 +3672,54 @@ async function viewSpotifyFolder(r) {
 
 // ---------------------------------------------------------------- Aufräumliste
 
-const CLEAN_TABS = [['no_cover', 'Ohne Cover'], ['no_year', 'Ohne Jahr'], ['dups', 'Duplikate'], ['bad_files', 'Nicht lesbar']];
+const DUP_LEVELS = [
+  ['same', 'Doppelt vorhanden', 'Dieselben Lieder liegen mehrmals im selben Format auf der Platte.'],
+  ['format', 'Als FLAC und als MP3', 'Dasselbe Album in beiden Formaten.'],
+  ['maybe', 'Vielleicht doppelt', 'Gleicher Name, aber nur ein Teil der Lieder ist gleich: eine andere Ausgabe oder eine unvollständige Kopie.'],
+  ['split', 'Gleicher Name, andere Lieder', 'Vielleicht ist ein Album auf zwei Ordner verteilt, vielleicht sind es wirklich verschiedene Alben.'],
+];
+const CLEAN_TABS = [['no_cover', 'Ohne Cover'], ['no_year', 'Ohne Jahr'], ['dup_albums', 'Doppelte Alben'], ['dup_tracks', 'Doppelte Titel'], ['bad_files', 'Nicht lesbar']];
 
 async function viewCleanup(r) {
-  const tab = r.params.get('tab') || 'no_cover';
+  const wanted = r.params.get('tab') || 'no_cover';
+  const tab = CLEAN_TABS.some(([k]) => k === wanted) ? wanted : 'dup_albums';
   content.innerHTML = '<h1 class="page">Aufräumliste</h1><p class="muted">Wird zusammengestellt …</p>';
   const d = await fetch('/api/cleanup').then((x) => { if (!x.ok) throw new Error(x.status); return x.json(); });
   if (current.view !== 'aufraeumen') return;
-  const count = { no_cover: d.no_cover.length, no_year: d.no_year.length, dups: d.dup_albums.length + d.dup_tracks.length, bad_files: d.bad_files.length };
+  const count = { no_cover: d.no_cover.length, no_year: d.no_year.length, dup_albums: d.dup_albums.filter((g) => !g.ignored).length, dup_tracks: d.dup_tracks.length, bad_files: d.bad_files.length };
   const tagLink = (id) => `<a class="btn" href="#/tags/${encodeURIComponent(id)}">Tags bearbeiten</a>`;
   const albumRow = (a, extra = '') => `<div class="clean-row">
       <a href="#/album/${encodeURIComponent(a.id)}" class="clean-cover">${coverHtml(a, 120)}</a>
       <div class="clean-main"><a href="#/album/${encodeURIComponent(a.id)}"><b>${esc(a.title)}</b></a>
         <span class="muted">${esc(a.artist)}${a.year ? ` · ${a.year}` : ''} · ${a.tracks} Titel · ${esc((a.formats || []).join(', '))}</span>${extra}</div>
       <div class="clean-act">${tagLink(a.id)}</div></div>`;
+  const mb = (n) => n >= 1e9 ? `${(n / 1e9).toLocaleString('de-DE', { maximumFractionDigits: 1 })} GB` : `${nf.format(Math.max(1, Math.round(n / 1e6)))} MB`;
+  const dupGroup = (g) => `<div class="clean-group dup">${g.copies.map((a) => albumRow({ ...a, formats: [a.formats[0] + (a.quality ? ` ${a.quality}` : '')] },
+      `<span class="dup-path">${a.paths.map(esc).join('<br>')}</span>
+       <span class="muted">${mb(a.size)}${a.best ? ' <span class="badge dup-best">Beste Fassung</span>' : ''}${a.other ? ' <span class="badge foreign">weicht ab</span>' : ''}</span>`)).join('')}
+      <div class="dup-foot"><span class="muted">${g.identical ? 'Alle Dateien sind gleich groß, sehr wahrscheinlich eine reine Kopie.' : ''}</span>
+        <button class="btn" data-dup="${g.key}" data-ignore="${g.ignored ? '' : '1'}">${g.ignored ? 'Wieder anzeigen' : 'So gewollt, ausblenden'}</button></div></div>`;
   const empty = (msg) => `<div class="empty">${msg}</div>`;
   const hint = {
     no_cover: 'Tipp: Im Tag-Editor kannst du ein Cover hochladen oder es von MusicBrainz holen.',
     no_year: 'Tipp: Im Tag-Editor trägt „Titel und Jahr von MusicBrainz eintragen“ das Jahr oft gleich ein.',
-    dups: 'Gleiche Alben unter leicht anderem Namen, und Titel, die im selben Album doppelt liegen (z. B. „01.flac“ und „01 (1).flac“). Die Dateien bleiben unangetastet, löschen musst du selbst.',
+dup_albums: 'Alben, die in deinen eingelesenen Musikordnern mehrfach liegen, auch unter anderem Namen. Verglichen werden die Lieder und ihre Länge. Die App löscht nichts: Den überflüssigen Ordner entfernst du selbst und klickst danach auf „Neu einlesen“.',
+    dup_tracks: 'Titel, die im selben Album doppelt liegen (z. B. „01.flac“ und „01 (1).flac“). Die Dateien bleiben unangetastet, löschen musst du selbst.',
     bad_files: 'Diese Dateien ließen sich beim Einlesen oder beim Messen der Lautstärke nicht (ganz) lesen. Oft hilft nur, das Album neu zu rippen oder neu herunterzuladen.',
   }[tab];
   const panes = {
     no_cover: () => d.no_cover.length ? d.no_cover.map((a) => albumRow(a)).join('') : empty('Alle Alben haben ein Cover.'),
     no_year: () => d.no_year.length ? d.no_year.map((a) => albumRow(a)).join('') : empty('Alle Alben haben ein Jahr.'),
-    dups: () => {
-      const groups = d.dup_albums.map((g) => `<div class="clean-group"><span class="kicker">Gleiches Album, ${g.length}×</span>${g.map((a) => albumRow(a)).join('')}</div>`).join('');
-      const tracks = d.dup_tracks.map((a) => albumRow(a, `<ul class="clean-files">${a.files.map((fs) => `<li><b>${esc(fs[0].title)}</b> <span class="muted">${fs.length}× (${fs.map((f) => esc(f.file)).join(', ')})</span></li>`).join('')}</ul>`)).join('');
-      return (groups || tracks) ? groups + (tracks ? `<div class="clean-group"><span class="kicker">Titel doppelt im Album</span>${tracks}</div>` : '') : empty('Keine Duplikate gefunden.');
+    dup_albums: () => {
+      const shown = d.dup_albums.filter((g) => !g.ignored), hidden = d.dup_albums.filter((g) => g.ignored);
+      const secs = DUP_LEVELS.map(([lv, name, text]) => {
+        const gs = shown.filter((g) => g.level === lv);
+        return gs.length ? `<section class="dup-sec"><h2 class="sec">${name} <span class="muted">${nf.format(gs.length)}</span></h2><p class="muted">${text}</p>${gs.map(dupGroup).join('')}</section>` : '';
+      }).join('');
+      return (secs || empty('Keine doppelten Alben gefunden.'))
+        + (hidden.length ? `<details class="dup-hidden"><summary>Ausgeblendet <span class="muted">${nf.format(hidden.length)}</span></summary>${hidden.map(dupGroup).join('')}</details>` : '');
     },
+    dup_tracks: () => d.dup_tracks.length ? d.dup_tracks.map((a) => albumRow(a, `<ul class="clean-files">${a.files.map((fs) => `<li><b>${esc(fs[0].title)}</b> <span class="muted">${fs.length}× (${fs.map((f) => esc(f.file)).join(', ')})</span></li>`).join('')}</ul>`)).join('') : empty('Keine doppelten Titel gefunden.'),
     bad_files: () => d.bad_files.length ? d.bad_files.map((b) => `<div class="clean-row">
         <div class="clean-main"><b class="clean-file">${esc(b.file)}</b>
           ${b.errors.map((x) => `<span class="muted">${x.kind === 'tags' ? 'Tags nicht lesbar' : 'Ton nicht (ganz) lesbar'}: ${esc(x.error)}</span>`).join('')}
@@ -3712,6 +3731,15 @@ async function viewCleanup(r) {
     <div class="seg" role="group" aria-label="Liste" style="margin:4px 0 14px;flex-wrap:wrap">${CLEAN_TABS.map(([k, l]) => `<button data-ctab="${k}" aria-pressed="${k === tab}">${l} <span class="muted">${nf.format(count[k])}</span></button>`).join('')}</div>
     <p class="muted" style="margin:0 0 16px;max-width:720px;line-height:1.55">${hint}${tab === 'bad_files' && ld?.pending ? ` Der Server prüft noch etwa ${nf.format(ld.pending)} Titel.` : ''}</p>
     <div class="clean-list">${panes[tab]()}</div>`;
+  $$('[data-dup]', content).forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try {
+      const res = await fetch('/api/cleanup/dup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: b.dataset.dup, ignore: !!b.dataset.ignore }) });
+      if (!res.ok) throw new Error(`Fehler ${res.status}`);
+      const y = content.scrollTop;
+      if (current.view === 'aufraeumen') { await viewCleanup(r); content.scrollTop = y; }
+    } catch (e) { toast('Ausblenden: ' + e.message); b.disabled = false; }
+  }));
   $$('[data-ctab]', content).forEach((b) => b.addEventListener('click', () => { location.hash = `#/aufraeumen?tab=${b.dataset.ctab}`; }));
 }
 
