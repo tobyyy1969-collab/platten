@@ -1164,7 +1164,7 @@ def cleanup():
 # Was im Browser unter bb.<name> liegt und auf dem Server mitgespeichert wird.
 # Spotify-/Tidal-Anmeldungen bleiben bewusst nur im Browser.
 SETTING_KEYS = ("sort", "filter", "source", "volume", "rg", "rgPre", "xfade", "xfAlbum", "theme",
-                "stageMode", "stageAuto", "lyricsDe", "cols", "plSort", "plView", "tagMarks")
+                "stageMode", "stageAuto", "lyricsDe", "cols", "plSort", "plView", "tagMarks", "searchScope")
 
 
 def _settings() -> dict:

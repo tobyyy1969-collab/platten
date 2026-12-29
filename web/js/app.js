@@ -265,7 +265,7 @@ async function route() {
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
   const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'sicherung', 'mitwirkende', 'statistik'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
-  const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view;
+  const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view === 'jahre' ? 'alben' : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
   if (['playlist', 'playlists'].includes(r.view) || $('.nav-link.pl-item.active')) renderNavPlaylists();
   const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}`
@@ -894,7 +894,43 @@ function infiniteGrid(container, items, renderItem, initialCount) {
   const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) more(); }, { root: content, rootMargin: '1200px' });
   more(Math.max(CHUNK, initialCount || 0));
   io.observe(sentinel);
+  io.upTo = (i) => { if (i >= shown) more(i - shown + CHUNK); }; // bis zu diesem Eintrag aufbauen
   return io;
+}
+
+/** Buchstabenleiste: Klick (oder Wischen am iPhone) springt zum Buchstaben. items: Liste mit { letter } als Überschriften. */
+const ABC = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+function letterBar(grid, items, feed) {
+  const at = new Map();
+  items.forEach((it, i) => { if (it.letter && !at.has(it.letter)) at.set(it.letter, i); });
+  const bar = document.createElement('nav');
+  bar.className = 'abc';
+  bar.setAttribute('aria-label', 'Zu Buchstaben springen');
+  bar.innerHTML = ABC.map((l) => `<button data-l="${l}"${at.has(l) ? '' : ' disabled'} aria-label="${l === '#' ? 'Ziffern und Zeichen' : l}">${l}</button>`).join('');
+  grid.before(bar);
+  let last = null;
+  const go = (l) => {
+    if (!at.has(l)) return;
+    last = l;
+    $$('button', bar).forEach((b) => b.classList.toggle('on', b.dataset.l === l));
+    feed.upTo(at.get(l));
+    const head = grid.children[at.get(l)];
+    // Kacheln außerhalb des Bilds haben erst nur eine geschätzte Höhe: nach dem Aufbau nachrücken.
+    let n = 4;
+    const align = () => { if (last !== l || !head.isConnected) return; head.scrollIntoView({ block: 'start' }); if (--n) requestAnimationFrame(align); };
+    align();
+  };
+  // Wer selbst weiterscrollt, ist nicht mehr beim gewählten Buchstaben
+  const clear = () => { last = null; bar.querySelector('.on')?.classList.remove('on'); };
+  grid.addEventListener('wheel', clear, { passive: true });
+  grid.addEventListener('touchmove', clear, { passive: true });
+  bar.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) go(b.dataset.l); });
+  bar.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    const t = e.touches[0];
+    const l = document.elementFromPoint(t.clientX, t.clientY)?.closest?.('.abc button')?.dataset.l;
+    if (l && l !== last) go(l);
+  }, { passive: false });
 }
 
 async function viewLibrary(r, mem) {
@@ -940,10 +976,11 @@ async function viewLibrary(r, mem) {
       if (L !== letter) { letter = L; items.push({ letter: L }); }
       items.push(ar);
     }
-    infiniteGrid(grid, items, (it) => it.letter
+    const feed = infiniteGrid(grid, items, (it) => it.letter
       ? `<div class="letter">${esc(it.letter)}</div>`
-      : `<a class="tile artist-tile" href="#/interpret/${encodeURIComponent(it.name)}">${artistCircle(it.name, it.cover)}
+      : `<a class="tile artist-tile" href="#/interpret/${encodeURIComponent(it.name)}">${artistCover(it.name, it.cover)}
           <span class="t1">${esc(it.name)}</span><span class="t2">${it.n} ${it.n === 1 ? 'Album' : 'Alben'}</span></a>`, mem?.count);
+    if (artists.length) letterBar(grid, items, feed);
   } else {
     grid.remove();
     const groups = new Map();
@@ -958,7 +995,7 @@ async function viewLibrary(r, mem) {
   }
 }
 
-function artistCircle(name, album) {
+function artistCover(name, album) {
   const [bg, fg] = colorsFor(name);
   const src = album ? coverSrc(album, 300) : '';
   const img = src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : '';
@@ -1783,7 +1820,19 @@ function tidalPrompt(what) {
 
 // ---------------------------------------------------------------- Suche
 
+// Wo gesucht wird: beides, nur eigene Mediathek (FLAC, MP3, gespeicherte Spotify-Alben) oder nur Spotify.
+const SCOPES = { beides: 'Beides', mediathek: 'Mediathek', spotify: 'Spotify' };
+const searchScope = () => { const s = store.get('searchScope', 'beides'); return SCOPES[s] ? s : 'beides'; };
+const showScope = () => $$('[data-scope]').forEach((s) => { s.value = searchScope(); });
+document.addEventListener('change', (e) => {
+  if (!e.target.matches?.('[data-scope]')) return;
+  store.set('searchScope', e.target.value);
+  showScope();
+  if (current.view === 'suche') viewSearch(parseHash());
+});
+
 let searchTimer;
+let searchRun = 0; // nur die jüngste Suche darf anzeigen
 function onSearchInput(value) {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
@@ -1798,21 +1847,31 @@ const trackRow = (t) => `<button class="track" data-id="${esc(t.id)}"><span clas
 async function viewSearch(r) {
   const q = r.params.get('q') || '';
   const key = r.key;
+  const run = ++searchRun;
+  const scope = searchScope();
+  const own = scope !== 'spotify', online = scope !== 'mediathek';
   if (!mobile() && document.activeElement !== $('#search')) $('#search').value = q;
   const box = `<div class="mobile-search" style="margin-bottom:18px"><label class="searchbox"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-    <input id="msearch" type="search" placeholder="Alben, Interpreten, Titel" value="${esc(q)}" autocomplete="off" aria-label="Suchen"></label></div>`;
-  if (!q.trim()) {
-    content.innerHTML = `${box}<h1 class="page">Suche</h1><p class="muted">Tippe einen Interpreten, ein Album oder einen Titel ein. ${mobile() ? '' : 'Mit ⌘F kommst du jederzeit ins Suchfeld.'}</p>`;
+    <input id="msearch" type="search" placeholder="Alben, Interpreten, Titel" value="${esc(q)}" autocomplete="off" aria-label="Suchen">
+    <select class="search-scope" data-scope aria-label="Wo suchen">${Object.entries(SCOPES).map(([k, l]) => `<option value="${k}"${k === scope ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>`;
+  // Das Suchfeld (iPhone) bleibt stehen, sonst verliert es bei jedem Ergebnis den Fokus.
+  const show = (html) => {
+    const old = content.querySelector('.mobile-search + .search-body');
+    if (old) { old.innerHTML = html; return; }
+    content.innerHTML = `${box}<div class="search-body">${html}</div>`;
     bindMobileSearch();
+  };
+  if (!q.trim()) {
+    show(`<h1 class="page">Suche</h1><p class="muted">Tippe einen Interpreten, ein Album oder einen Titel ein. ${mobile() ? '' : 'Mit ⌘F kommst du jederzeit ins Suchfeld.'}</p>`);
     return;
   }
-  const spQuery = spotify.isConnected() ? spotify.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
-  const tdQuery = tidal.isConnected() ? tidal.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
-  const [res, sp, td, ppl] = await Promise.all([api.search(q), spQuery, tdQuery, credits.find(q), lib.version ? null : loadLibrary()]);
-  if (current.key !== key) return;
+  const spQuery = online && spotify.isConnected() ? spotify.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
+  const tdQuery = scope === 'beides' && tidal.isConnected() ? tidal.search(q).catch((e) => ({ error: e.message })) : Promise.resolve(null);
+  const [res, sp, td, ppl] = await Promise.all([own ? api.search(q) : { albums: [], tracks: [] }, spQuery, tdQuery, own ? credits.find(q) : [], lib.version ? null : loadLibrary()]);
+  if (current.key !== key || run !== searchRun) return;
   const norm = (s) => String(s).toLocaleLowerCase('de').normalize('NFD').replace(/\p{M}/gu, '');
   const nq = norm(q);
-  const names = new Set(lib.albums.map((a) => a.artist).filter((n) => n !== VA && nq.split(/\s+/).every((w) => norm(n).includes(w))));
+  const names = new Set((own ? lib.albums : []).map((a) => a.artist).filter((n) => n !== VA && nq.split(/\s+/).every((w) => norm(n).includes(w))));
   for (const ar of sp?.artists?.items ?? []) if (ar) names.add(ar.name);
   for (const ar of td?.artists ?? []) names.add(ar.name);
   const artists = [...names].slice(0, 14);
@@ -1822,14 +1881,19 @@ async function viewSearch(r) {
     tr.forEach((t) => { tracksById.set(String(t.id), t); remember(t); });
     if (!al.length && !tr.length && !note) return '';
     return `<section class="result-group">
-      <div class="row"><span class="group-badge badge ${fmt}">${fmt}</span><span class="muted" style="font-size:13px">${note || `${al.length} ${al.length === 1 ? 'Album' : 'Alben'} · ${tr.length} Titel`}</span></div>
+      <div class="row"><span class="group-badge badge ${fmt}">${fmt}</span><span class="muted" style="font-size:13px">${note || `${al.length} ${al.length === 1 ? 'Album' : 'Alben'}${tr.length ? ` · ${tr.length} Titel` : ''}`}</span></div>
       ${al.length || tr.length ? `<div class="result-cols">
         <div class="grid">${al.slice(0, 12).map((a) => albumTile(a)).join('')}</div>
         <div class="tracks">${tr.map(trackRow).join('')}</div>
       </div>` : ''}</section>`;
   };
   let spGroup = '';
-  if (sp?.error) spGroup = group('Spotify', [], [], 'Spotify antwortet gerade nicht: ' + sp.error);
+  if (scope === 'spotify' && !spotify.isConnected()) spGroup = group('Spotify', [], [], 'Spotify ist nicht verbunden. Bitte zuerst verbinden oder im Suchfeld „Mediathek“ wählen.');
+  else if (scope === 'mediathek') {
+    // Bei Spotify gespeicherte Alben gehören zur Mediathek; was auch als Datei da ist, steht schon bei FLAC/MP3.
+    const words = nq.split(/\s+/).filter(Boolean);
+    spGroup = group('Spotify', lib.albums.filter((a) => a.formats.includes('Spotify') && !isLocal(a) && words.every((w) => norm(`${a.artist} ${a.title}`).includes(w))), []);
+  } else if (sp?.error) spGroup = group('Spotify', [], [], 'Spotify antwortet gerade nicht: ' + sp.error);
   else if (sp) {
     const al = (sp.albums?.items ?? []).filter(Boolean).map((s) => { const x = spotify.toAlbum(s); return lib.byKey.get(keyOf(x)) || x; });
     spGroup = group('Spotify', al, (sp.tracks?.items ?? []).filter(Boolean).map((t) => spotify.toTrack(t)));
@@ -1840,20 +1904,19 @@ async function viewSearch(r) {
   else if (td?.albums?.length) tdGroup = `<section class="result-group">
       <div class="row"><span class="group-badge badge Tidal">Tidal</span><span class="muted" style="font-size:13px">${td.albums.length} ${td.albums.length === 1 ? 'Album' : 'Alben'}</span></div>
       <div class="grid">${td.albums.map((a) => tdTile(a)).join('')}</div></section>`;
-  const body = [spGroup, local('FLAC'), local('MP3'), tdGroup].join('');
+  const body = (scope === 'mediathek' ? [local('FLAC'), local('MP3'), spGroup] : [spGroup, local('FLAC'), local('MP3'), tdGroup]).join('');
   const order = [spotify.isConnected() ? 'Spotify, dann FLAC, dann MP3' : 'FLAC, dann MP3 (Spotify ist nicht verbunden)', tidal.isConnected() ? ', dann Tidal' : ''].join('');
-  content.innerHTML = `${box}<div class="stack" style="gap:30px">
+  show(`<div class="stack" style="gap:30px">
     <div class="stack" style="gap:6px"><h1 class="page" style="font-size:30px">Ergebnisse für „${esc(q)}“</h1>
-      <span class="muted">Reihenfolge: ${order}. Alle Treffer werden gezeigt.</span></div>
+      <span class="muted">${scope === 'mediathek' ? 'Nur in deiner Mediathek gesucht.' : scope === 'spotify' ? 'Nur bei Spotify gesucht.' : `Reihenfolge: ${order}. Alle Treffer werden gezeigt.`}</span></div>
     ${artists.length ? `<section class="result-group"><h2 class="section" style="font-size:18px">Interpreten</h2><div class="chips">${artists.map((n) => `<a class="chip" href="#/interpret/${encodeURIComponent(n)}">${esc(n)}</a>`).join('')}</div></section>` : ''}
     ${credits.searchRow(ppl)}
     ${body || (artists.length || ppl.length ? '' : '<p class="muted">Nichts gefunden.</p>')}
-  </div>`;
+  </div>`);
   $$('.track', content).forEach((b) => b.addEventListener('click', () => {
     const t = tracksById.get(b.dataset.id);
     if (t) player.playList([t], 0);
   }));
-  bindMobileSearch();
   markPlaying();
 }
 
@@ -3495,7 +3558,7 @@ function viewOffline() {
 
 // ---------------------------------------------------------------- Hörstatistik (stats.js)
 
-const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCircle, artistLinks, menuBtn, remember, markPlaying, loadLibrary,
+const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCover, artistLinks, menuBtn, remember, markPlaying, loadLibrary,
   isCurrent: (key) => current.key === key });
 
 // ---------------------------------------------------------------- Klang: Lautstärkeangleich und Überblenden
@@ -4246,6 +4309,7 @@ vol.oninput = () => { player.setVolume(vol.value / 100); vol.style.setProperty('
 
 // ---------------------------------------------------------------- Suche, Tastatur, Zurück, Spotify-Knöpfe
 
+showScope();
 $('#search').addEventListener('input', (e) => onSearchInput(e.target.value));
 $('#search').addEventListener('focus', () => { if (current.view !== 'suche' && $('#search').value) onSearchInput($('#search').value); });
 /* Hell (Vinyl-Rot) oder dunkel (Mitternacht & Kupfer). Ohne Wahl folgt die App dem Gerät. */
@@ -4328,7 +4392,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  const typing = e.target.closest('input, textarea, [contenteditable]') && e.target.type !== 'range';
+  const typing = e.target.closest('input, textarea, select, [contenteditable]') && e.target.type !== 'range';
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
     e.preventDefault();
     closeSheet();
