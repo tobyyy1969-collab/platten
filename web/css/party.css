@@ -1,0 +1,89 @@
+/* Partymodus: Cover, Titel und Liedtext groß im Vollbild (web/js/party.js). Immer dunkel, Farbe vom Cover. */
+.party { --party-c: #5b2a22; --party-glow: #E2B35A; position: fixed; inset: 0; z-index: 30; overflow: hidden; isolation: isolate; outline: none; display: flex; flex-direction: column; color: #fff; background: #0E0B0A; padding: calc(env(safe-area-inset-top) + 4vh) 5vw calc(env(safe-area-inset-bottom) + 3vh); animation: party-in 0.35s ease-out; }
+.party.quiet { cursor: none; }
+.party-bg { position: absolute; inset: 0; z-index: -2; background: var(--party-c); transition: background-color 1.2s; }
+/* klein weichzeichnen und dann vergrößern: spart viel Rechenarbeit bei großen Bildschirmen */
+.party-bg img { position: absolute; left: 40%; top: 40%; width: 20%; height: 20%; object-fit: cover; filter: blur(10px) saturate(1.5); will-change: transform; animation: party-drift 40s ease-in-out infinite alternate; }
+.party-bg::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(10, 8, 7, 0.62), rgba(10, 8, 7, 0.7) 55%, rgba(10, 8, 7, 0.88)); }
+.party-eq { position: absolute; left: 0; right: 0; bottom: 0; height: 24vh; z-index: -1; display: flex; align-items: flex-end; gap: 0.35vw; opacity: 0.28; pointer-events: none; }
+.party-eq i { flex: 1; height: 100%; transform: scaleY(0.02); transform-origin: bottom; background: linear-gradient(to top, var(--party-glow), transparent); }
+
+.party-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; justify-items: center; gap: 5vw; }
+.party-song { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 3.2vh; min-width: 0; max-width: 100%; }
+.party-song.in { animation: party-song 0.7s ease-out; }
+.party-cover { width: min(52vh, 60vw); flex: none; transition: transform 0.12s ease-out; }
+.party-cover .cover { border-radius: 10px; padding: 8%; box-shadow: 0 3vh 9vh rgba(0, 0, 0, 0.55); }
+.party-cover .cover .ph-title { font-size: 5vh; }
+.party-cover .cover .ph-artist { font-size: 1.8vh; }
+.party-names { min-width: 0; max-width: 100%; text-shadow: 0 2px 16px rgba(0, 0, 0, 0.45); }
+.party-title { font-family: var(--display); font-weight: var(--display-weight); font-size: clamp(30px, 7vh, 96px); line-height: 1.08; padding-bottom: 0.08em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; text-wrap: balance; }
+.party-title.long { font-size: clamp(26px, 5vh, 68px); }
+.party-artist { font-size: clamp(18px, 3.2vh, 44px); font-weight: 600; margin-top: 0.8vh; }
+.party-album { font-size: clamp(14px, 2vh, 26px); color: rgba(255, 255, 255, 0.7); margin-top: 0.8vh; }
+
+/* Vier Knöpfe in der Player-Leiste: der Tastenhinweis hat erst auf breiten Fenstern Platz */
+@media (max-width: 1599px) { .pb-right .hint { display: none; } }
+
+/* Mit Liedtext: links Cover und Titel, rechts der mitlaufende Text */
+.party.has-text .party-main { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+.party.has-text .party-cover { width: min(46vh, 34vw); }
+.party.has-text .party-title { font-size: clamp(28px, 5.4vh, 72px); }
+.party.has-text .party-title.long { font-size: clamp(24px, 4vh, 52px); }
+.party.has-text .party-artist { font-size: clamp(17px, 2.8vh, 36px); }
+.party-lyrics { position: relative; width: 100%; height: 100%; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 18%, #000 78%, transparent); mask-image: linear-gradient(transparent, #000 18%, #000 78%, transparent); }
+.party-roll { position: absolute; left: 0; right: 0; top: 0; transition: transform 0.6s cubic-bezier(0.25, 0.8, 0.3, 1); will-change: transform; }
+.party-roll.jump { transition: none; }
+.party-lyrics.plain .party-roll { transition: none; }
+.pl { font-size: clamp(24px, min(5vh, 3.3vw), 76px); font-weight: 750; line-height: 1.22; letter-spacing: -0.01em; padding: 1.5vh 4% 1.5vh 0; color: rgba(255, 255, 255, 0.42); transform-origin: left center; transform: scale(0.88); transition: color 0.4s, transform 0.4s; overflow-wrap: break-word; }
+.pl[data-t] { cursor: pointer; }
+.party.quiet .pl[data-t] { cursor: none; }
+.pl.past { color: rgba(255, 255, 255, 0.28); }
+.pl.now { color: #fff; transform: none; text-shadow: 0 2px 20px rgba(0, 0, 0, 0.45); }
+.pl span { display: block; font-size: 0.56em; font-weight: 500; letter-spacing: 0; line-height: 1.35; margin-top: 0.25em; }
+.pl.now span { color: var(--party-glow); }
+.plain .pl { color: rgba(255, 255, 255, 0.86); font-size: clamp(20px, min(3.6vh, 2.4vw), 52px); font-weight: 600; padding: 0.7vh 4% 0.7vh 0; transform: none; }
+.pl-gap { height: 4vh; }
+
+/* Bedienung: erscheint bei Mausbewegung, Antippen oder Tastendruck */
+.party-ctl { transition: opacity 0.35s; }
+.party.quiet .party-ctl { opacity: 0; pointer-events: none; }
+.party-ctl:focus-within:has(:focus-visible) { opacity: 1 !important; pointer-events: auto !important; }
+.party-top { position: absolute; z-index: 2; top: calc(env(safe-area-inset-top) + 18px); right: 22px; display: flex; gap: 10px; }
+.party-btn { min-width: 46px; height: 46px; border-radius: 23px; display: inline-grid; place-items: center; color: #fff; background: rgba(255, 255, 255, 0.14); }
+.party-btn:hover { background: rgba(255, 255, 255, 0.26); }
+.party-btn:focus-visible { outline-color: #fff; border-radius: 23px; }
+.party-btn.text { padding: 0 18px; font-size: 14px; font-weight: 600; display: none; }
+.party.has-text .party-btn.text { display: inline-grid; }
+.party-btn.text[aria-pressed="true"] { background: #fff; color: #1E1916; }
+.party-btn.play { min-width: 60px; height: 60px; border-radius: 30px; background: #fff; color: #1E1916; }
+.party-btn.play:hover { background: #fff; }
+.party-foot { position: relative; z-index: 2; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 24px; margin-top: 2.5vh; }
+.party-next { font-size: clamp(13px, 1.8vh, 22px); color: rgba(255, 255, 255, 0.82); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.party-next b { color: var(--party-glow); font-weight: 700; margin-right: 6px; }
+.party-buttons { display: flex; align-items: center; gap: 14px; }
+.party-time { display: flex; align-items: center; gap: 12px; font-size: clamp(12px, 1.6vh, 18px); font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, 0.82); }
+.party-time input { --progress: #fff; --range-bg: rgba(255, 255, 255, 0.25); flex: 1; min-width: 0; }
+
+/* Hochkant (iPhone): Cover klein oben, Text darunter */
+@media (max-aspect-ratio: 1/1) {
+  .party.has-text .party-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 2.5vh; }
+  .party.has-text .party-main > .party-song { padding-top: 44px; gap: 1.6vh; }
+  .party.has-text .party-cover { width: min(24vh, 50vw); }
+  .party.has-text .party-title { font-size: clamp(22px, 3.4vh, 56px); }
+  .party.has-text .party-title.long { font-size: clamp(19px, 2.8vh, 44px); }
+  .party-cover { width: min(44vh, 78vw); }
+  .pl { font-size: clamp(22px, 6.2vw, 64px); }
+  .plain .pl { font-size: clamp(18px, 4.8vw, 44px); }
+  .party-foot { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; }
+  .party-next { max-width: 100%; }
+  .party-time { width: 100%; order: -1; }
+}
+@keyframes party-in { from { opacity: 0; } }
+@keyframes party-song { from { opacity: 0; transform: translateY(2vh); } }
+@keyframes party-drift { from { transform: scale(6.4) translate(-2%, -1%); } to { transform: scale(7.2) translate(2%, 2%); } }
+@media (prefers-reduced-motion: reduce) {
+  .party, .party-song.in, .party-bg img { animation: none; }
+  .party-bg img { transform: scale(6.4); }
+  .party-roll, .pl { transition: none; }
+  .party-eq { display: none; }
+}

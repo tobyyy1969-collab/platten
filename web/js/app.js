@@ -8,6 +8,7 @@ import { initCredits } from './credits.js';
 import { Listener } from './listen.js';
 import { createStats } from './stats.js';
 import { createReleases } from './neu.js';
+import { createParty } from './party.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1992,6 +1993,7 @@ function viewPlayer(r) {
         ${t.album_id ? `<a href="#/album/${encodeURIComponent(t.album_id)}" class="muted">${esc(t.album || '')}${t.year ? ' · ' + t.year : ''}</a>` : ''}
       </div>
       <div class="row"><span class="badge ${esc(t.format)}">${esc(t.format)}</span><span class="muted" style="font-size:12.5px">${where}</span>
+        <button class="link" data-party>Partymodus</button>
         <button class="link" data-tmenu="${esc(t.id)}" style="margin-left:auto">＋ Zur Playlist</button></div>
       ${t.source !== 'spotify' && soundSupported ? `<a class="muted sound-link" href="#/klang">Klang: ${{ auto: 'Lautstärke angeglichen', track: 'Lautstärke je Titel', album: 'Lautstärke je Album', off: 'ohne Angleich' }[player.sound.rg]}${player.sound.xf ? ` · ${player.sound.xf} s Überblenden` : ''}</a>` : ''}
       <div class="np-controls">
@@ -2011,6 +2013,7 @@ function viewPlayer(r) {
   $$('[data-pos]', content).forEach((b) => b.addEventListener('click', () => player.jump(+b.dataset.pos)));
   content.querySelector('[data-close]')?.addEventListener('click', () => history.length > 1 ? history.back() : (location.hash = '#/alben'));
   content.querySelector('[data-device]')?.addEventListener('click', pickDevice);
+  content.querySelector('[data-party]').onclick = () => party.open();
   content.querySelector('[data-prev]').onclick = () => player.prev();
   content.querySelector('[data-next]').onclick = () => player.next();
   content.querySelector('[data-play]').onclick = () => player.toggle();
@@ -2087,6 +2090,31 @@ function updateLyric() {
   lastLyric = now;
   if (now && !box.matches(':hover')) now.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
+
+// ---------------------------------------------------------------- Partymodus (party.js)
+
+/** Liedtext für den Partymodus. `early` bekommt den Originaltext schon, während die Übersetzung noch lädt. */
+async function partyLyrics(t, early) {
+  let d = lyricsCache.get(t.id);
+  if (!d) {
+    d = await api.lyrics({ artist: t.artist, title: t.title, album: t.album || '', duration: Math.round(t.duration || 0), track: t.source === 'spotify' ? '' : t.id });
+    if (!d.error) lyricsCache.set(t.id, d);
+  }
+  if (!d.found || !(d.synced || d.plain)) return null;
+  const build = () => {
+    const de = showDe() && Array.isArray(d.trans?.lines) ? d.trans.lines : [];
+    const lines = lyricLines(d).map((l, i) => ({ ...l, de: de[i] || '' }));
+    return { synced: !!d.synced, lines: d.synced ? lines.filter((l) => l.t != null && l.text) : lines };
+  };
+  if (showDe() && !d.trans) {
+    early(build());
+    const tr = await api.lyricsDe(t.artist, t.title).catch(() => null);
+    if (tr && !tr.error) d.trans = tr;
+  }
+  return build();
+}
+const party = createParty({ player, albumFor, lyrics: partyLyrics, showDe, setDe: (on) => store.set('lyricsDe', on), toast });
+$('#btn-party').onclick = () => party.open();
 
 // ---------------------------------------------------------------- Bühne: das laufende Lied im Kopf der Playlist-Seite
 // Füllt die freie Fläche rechts neben dem Playlist-Titel (Jürgen 06.12.2026, Variante „Alles umschaltbar“):
