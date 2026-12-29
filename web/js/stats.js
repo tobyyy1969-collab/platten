@@ -81,7 +81,7 @@ function bindTips(root) {
   root.addEventListener('pointerleave', () => { tip.hidden = true; });
 }
 
-/** d: Bausteine aus app.js (content, player, lib, keyOf, albumTile, artistCircle, artistLinks, menuBtn, remember, isCurrent, markPlaying, loadLibrary). */
+/** d: Bausteine aus app.js (content, player, lib, keyOf, albumTile, artistCover, artistLinks, menuBtn, remember, isCurrent, markPlaying, loadLibrary). */
 export function createStats(d) {
   const { content } = d;
   const $$ = (s) => [...content.querySelectorAll(s)];
@@ -98,7 +98,7 @@ export function createStats(d) {
     const own = inLib(a);
     return own ? d.albumTile(own, sub) : `<a class="tile" href="${hrefOf(a)}">${coverHtml(a, 300)}<span class="t1">${esc(a.title)}</span><span class="t2">${esc(sub)}</span></a>`;
   };
-  const artistTile = (x, sub) => `<a class="tile artist-tile" href="#/interpret/${encodeURIComponent(x.name)}">${d.artistCircle(x.name, show(x.album))}
+  const artistTile = (x, sub) => `<a class="tile artist-tile" href="#/interpret/${encodeURIComponent(x.name)}">${d.artistCover(x.name, show(x.album))}
     <span class="t1">${esc(x.name)}</span><span class="t2">${esc(sub)}</span></a>`;
 
   const songRow = (s, i, right, group) => `<button class="track st-song" data-song="${group}:${i}" ${s.track ? `data-id="${esc(s.track.id)}"` : 'disabled title="Dieses Lied ist nicht mehr in der Sammlung"'}>
@@ -212,7 +212,7 @@ export function createStats(d) {
       <div class="st-winners">
         ${card('Lied des Jahres', coverHtml(show(song.album), 600), song.title, `${song.artist} · ${times(song.count)}`, song.track ? 'data-song="songs:0"' : 'disabled', 'button')}
         ${album ? card('Album des Jahres', coverHtml(show(album), 600), album.title, `${album.artist} · ${fmtDuration(album.seconds)}`, `href="${hrefOf(album)}"`) : ''}
-        ${card('Interpret des Jahres', `<div class="artist-tile">${d.artistCircle(artist.name, show(artist.album))}</div>`, artist.name, `${fmtDuration(artist.seconds)} · ${songsN(artist.songs)}`, `href="#/interpret/${encodeURIComponent(artist.name)}"`)}
+        ${card('Interpret des Jahres', `<div class="artist-tile">${d.artistCover(artist.name, show(artist.album))}</div>`, artist.name, `${fmtDuration(artist.seconds)} · ${songsN(artist.songs)}`, `href="#/interpret/${encodeURIComponent(artist.name)}"`)}
       </div>
       <section class="stack st-sec"><div class="row st-headrow"><h2 class="section">Deine Lieder ${year}</h2><button class="btn primary" data-play-songs="songs">${PLAY}Rückblick abspielen</button></div>
         <div class="tracks st-list">${s.songs.map((x, i) => songRow(x, i, times(x.count), 'songs')).join('')}</div></section>

@@ -267,7 +267,7 @@ export const api = {
 
 /* Einstellungen liegen im Browser und zusätzlich auf dem Server, damit jedes Gerät (und ein neuer Mac)
    dieselben hat. Beim Start gewinnt der Server. Spotify-/Tidal-Anmeldungen bleiben nur im Browser. */
-export const SYNCED = ['sort', 'filter', 'source', 'volume', 'rg', 'rgPre', 'xfade', 'xfAlbum', 'theme', 'stageMode', 'stageAuto', 'lyricsDe', 'cols', 'plSort', 'plView', 'tagMarks'];
+export const SYNCED = ['sort', 'filter', 'source', 'volume', 'rg', 'rgPre', 'xfade', 'xfAlbum', 'theme', 'stageMode', 'stageAuto', 'lyricsDe', 'cols', 'plSort', 'plView', 'tagMarks', 'searchScope', 'sortBy'];
 const pending = {};
 let pendingTimer;
 function pushSettings() {
