@@ -162,7 +162,7 @@ export class Player extends EventTarget {
           uris.push(n.uri);
         }
       }
-      spotify.play(uris, this.vol).catch((e) => { this.sp.paused = true; this.fail(e.message); this.dispatchEvent(new Event('state')); });
+      spotify.play(uris, this.vol).catch((e) => { if (this.current !== t || this.engine !== 'spotify') return; this.sp.paused = true; this.fail(e.message); this.dispatchEvent(new Event('state')); });
       this.startPolling();
     } else {
       if (this.engine === 'spotify') spotify.stop();
@@ -197,14 +197,14 @@ export class Player extends EventTarget {
   }
   stopPolling() { clearInterval(this.spTimer); this.spTimer = null; }
 
-  /** Am iPhone (Spotify Connect) kostet jeder Blick auf den Stand eine Anfrage bei Spotify: nur alle 5 Sekunden
+  /** Am iPhone (Spotify Connect) kostet jeder Blick auf den Stand eine Anfrage bei Spotify: nur alle 10 Sekunden
    *  und kurz vor dem Titelende fragen, dazwischen die Zeit selbst weiterzählen. */
   tickSpotify() {
     const now = Date.now();
     if (spotify.playbackMode() === 'connect') {
       const { pos, dur, paused } = this.sp;
       const settled = this.spSettled === this.current;
-      const every = !settled || (dur && dur - pos < 8) ? 2000 : 5000;
+      const every = !settled || (dur && dur - pos < 8) ? 2000 : 10000;
       if (now - this.spPolled < every - 100) {
         if (settled && !paused) { this.sp.pos = Math.min(pos + 1, dur || pos + 1); this.dispatchEvent(new Event('time')); }
         return;
