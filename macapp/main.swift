@@ -81,7 +81,7 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
         guardEnd = begin.addingTimeInterval(seconds)
         var tries = 0, came = false, calmSince = begin
         let t = Timer(timeInterval: 0.03, repeats: true) { [weak self] t in
-            guard let self, Date() < self.guardEnd, tries < 20, !self.userActed(since: begin) else { t.invalidate(); return }
+            guard let self, Date() < self.guardEnd, tries < 40, !self.userActed(since: begin) else { t.invalidate(); return }
             let spotify = self.app
             let spotifyFront = spotify?.isActive == true
             if spotifyFront { came = true; spotify?.hide() }
@@ -99,7 +99,7 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     /// Klick oder Taste seit dem Start: Dann wechselt der Benutzer vielleicht selbst die App, nicht dagegen arbeiten.
     private func userActed(since begin: Date) -> Bool {
-        let past = Date().timeIntervalSince(begin) - 0.05
+        let past = Date().timeIntervalSince(begin) - 0.6 // der zweite Klick eines Doppelklicks zählt nicht
         return [CGEventType.leftMouseDown, .keyDown].contains { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < past }
     }
 
