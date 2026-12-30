@@ -9,6 +9,7 @@ let loginHosts: Set<String> = ["accounts.spotify.com", "challenge.spotify.com", 
 final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let bundle = "com.spotify.client"
     private var app: NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first }
+    weak var window: NSWindow?
     private var guardTimer: Timer?
     private var guardEnd = Date.distantPast
     private var before: NSRunningApplication?
@@ -32,7 +33,7 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
                 // Die Lautstärke bleibt, wie sie in Spotify steht. Nur der Regler in BulldogBeats ändert sie („volume“).
                 self.keepBehind()
                 let res = self.run("play track \"\(uri)\"").1
-                if self.guardTimer?.isValid == true { self.guardEnd = Date().addingTimeInterval(2.5) }
+                if self.guardTimer?.isValid == true { self.guardEnd = Date().addingTimeInterval(2.8) }
                 reply(res, nil)
             }
         case "pause", "resume", "seek", "volume":
@@ -65,23 +66,41 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
-    /// „play track“ holt Spotify ungefragt nach vorn (bekannter Fehler seit Spotify 1.2.31, kommt etwas verzögert).
-    /// Deshalb kurz aufpassen und Spotify gleich wieder ausblenden. War Spotify schon vorn, bleibt es dort.
-    private func keepBehind(_ seconds: TimeInterval = 2.5) {
+    /// „play track“ holt Spotify ungefragt nach vorn (bekannter Fehler seit Spotify 1.2.31, kommt etwas verzögert). Lief
+    /// BulldogBeats im Vollbild, schaltet macOS dabei auf den normalen Schreibtisch um. Einmal zurückholen reicht nicht
+    /// (am Mac gemessen, 30.12.2026), darum kurz aufpassen: Spotify ausblenden und so oft nach vorn, bis es dabei bleibt.
+    /// War Spotify schon vorn, bleibt es dort.
+    private func keepBehind(_ seconds: TimeInterval = 2.8) {
         guardTimer?.invalidate()
         let front = NSWorkspace.shared.frontmostApplication
         // Schnelles Weiterklicken: Kam Spotify nur durch den Start davor nach vorn, gilt weiter die App von vorher
         if front?.bundleIdentifier != bundle { before = front } else if Date() > guardEnd { return }
         guard let back = before else { return }
-        guardEnd = Date().addingTimeInterval(seconds)
-        let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] t in
-            guard let self, Date() < self.guardEnd else { t.invalidate(); return }
-            guard let spotify = self.app, spotify.isActive else { return }
-            spotify.hide() // macOS gibt damit der App davor den Vordergrund zurück
-            if back == NSRunningApplication.current { NSApp.activate(ignoringOtherApps: true) } else { back.activate() }
+        let ours = back == NSRunningApplication.current
+        let begin = Date()
+        guardEnd = begin.addingTimeInterval(seconds)
+        var tries = 0, came = false, calmSince = begin
+        let t = Timer(timeInterval: 0.03, repeats: true) { [weak self] t in
+            guard let self, Date() < self.guardEnd, tries < 40, !self.userActed(since: begin) else { t.invalidate(); return }
+            let spotify = self.app
+            let spotifyFront = spotify?.isActive == true
+            if spotifyFront { came = true; spotify?.hide() }
+            // Ein anderes Programm vorn oder der falsche Schreibtisch zählt erst, nachdem Spotify sich vorgedrängt hat
+            let away = spotifyFront || (ours && came && (!NSApp.isActive || self.window?.isOnActiveSpace == false))
+            if away {
+                tries += 1
+                calmSince = Date()
+                if ours { NSApp.activate(ignoringOtherApps: true); self.window?.makeKeyAndOrderFront(nil) } else { back.activate() }
+            } else if came && Date().timeIntervalSince(calmSince) > 1 { t.invalidate() }
         }
         RunLoop.main.add(t, forMode: .common)
         guardTimer = t
+    }
+
+    /// Klick oder Taste seit dem Start: Dann wechselt der Benutzer vielleicht selbst die App, nicht dagegen arbeiten.
+    private func userActed(since begin: Date) -> Bool {
+        let past = Date().timeIntervalSince(begin) - 0.6 // der zweite Klick eines Doppelklicks zählt nicht
+        return [CGEventType.leftMouseDown, .keyDown].contains { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < past }
     }
 
     private func state() -> [String: Any] {
@@ -113,6 +132,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
   var window: NSWindow!
   var web: WKWebView!
   var popups: [NSWindow] = []
+  let spotifyBridge = SpotifyBridge()
   var inLogin = false
   var activity: NSObjectProtocol?
   var openExternal: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -129,7 +149,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     c.preferences.isElementFullscreenEnabled = true
     // Musik soll auch bei verdecktem Fenster ungebremst weiterlaufen
     if #available(macOS 14.0, *) { c.preferences.inactiveSchedulingPolicy = .none }
-    c.userContentController.addScriptMessageHandler(SpotifyBridge(), contentWorld: .page, name: "spotifyMac")
+    c.userContentController.addScriptMessageHandler(spotifyBridge, contentWorld: .page, name: "spotifyMac")
 
     web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1400, height: 900), configuration: c)
     web.navigationDelegate = self
@@ -141,6 +161,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     window = NSWindow(contentRect: web.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     window.title = "BulldogBeats"
+    spotifyBridge.window = window
     window.contentView = web
     window.minSize = NSSize(width: 480, height: 400)
     window.isReleasedWhenClosed = false
