@@ -216,3 +216,7 @@ data/             Datenbank, Cover-Zwischenspeicher, meine-aenderungen/, backup/
 ```
 
 Die Musikdateien werden nur geändert, wenn in der `.env` MUSIC_MODE=rw steht (Tag-Editor, Cover, „Änderungen erneut anwenden“, „Rückgängig“).
+
+## Mac-App (macapp/)
+
+Kleine Hülle in Swift, die BulldogBeats zeigt und Spotify-Titel über die Spotify-App auf dem Mac abspielt (AppleScript). Das Abspielen kostet dort keine Anfragen bei Spotify. `macapp/bauen.sh` baut die App auf dem Mac neu und ersetzt `/Applications/BulldogBeats.app`; die bisherige bleibt als Sicherung im Benutzerordner. Beim ersten Spotify-Titel fragt macOS, ob BulldogBeats Spotify steuern darf. Ohne Spotify-App oder Erlaubnis spielt BulldogBeats wie im Browser.

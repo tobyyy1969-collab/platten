@@ -1444,16 +1444,18 @@ async function mbDialog(a) {
 
 /** Interpretenseite ergänzen: Foto und die Alben bei Spotify, die nicht in der Sammlung sind. */
 async function artistFromSpotify(name, shown, key) {
-  try {
-    const { ar, albums } = await spotify.artistWithAlbums(name);
-    if (!ar || current.key !== key) return;
+  const el = () => (current.key === key ? $('#artist-spotify') : null);
+  const small = (html) => `<p class="muted" style="margin:0;font-size:13px">${html}</p>`;
+  const draw = ({ ar, albums, partial }) => {
+    if (!el()) return;
+    if (!ar) { el().innerHTML = ''; return; }
     const photo = content.querySelector('.artist-photo');
-    if (photo && ar.image) {
+    if (photo && ar.image && !artistPage.spPhoto) {
       photo.querySelectorAll('img').forEach((i) => i.remove());
       photo.insertAdjacentHTML('beforeend', heroImgs(ar.image));
       artistPage.spPhoto = true;
     }
-    artistPage.sp = albums;
+    if (!partial) artistPage.sp = albums; // „fehlt überall“ gilt erst, wenn alle Alben da sind
     renderDisco();
     const seen = new Set(shown.map(keyOf));
     const missing = [];
@@ -1463,14 +1465,21 @@ async function artistFromSpotify(name, shown, key) {
       seen.add(k);
       missing.push({ ...a, artists: a.artist, artist: a.artist.split(', ')[0] });
     }
-    if (!missing.length) return;
     missing.sort((x, y) => (x.year || 0) - (y.year || 0));
-    $('#artist-spotify').outerHTML = `<section class="stack" style="gap:14px"><h2 class="section">Bei Spotify, nicht in deiner Sammlung</h2>
-      <div class="grid">${missing.map((a) => albumTile(a, a.year || '')).join('')}</div></section>`;
+    el().innerHTML = missing.length || partial ? `<section class="stack" style="gap:14px"><h2 class="section">Bei Spotify, nicht in deiner Sammlung</h2>
+      <div class="grid">${missing.map((a) => albumTile(a, a.year || '')).join('')}</div><div data-more></div></section>` : '';
+  };
+  el().innerHTML = small('Alben bei Spotify werden geladen …');
+  try {
+    const res = await spotify.artistWithAlbums(name, (part) => { draw(part); const m = el()?.querySelector('[data-more]'); if (m) m.innerHTML = small('Weitere Alben werden geladen …'); });
+    draw(res);
+    const more = el()?.querySelector('[data-more]');
+    if (res.partial && more) more.innerHTML = small('Spotify bremst gerade. Die übrigen Alben kommen beim nächsten Öffnen der Seite.');
   } catch (e) {
     console.warn('Spotify-Interpret', e);
-    const el = current.key === key && $('#artist-spotify');
-    if (el) el.innerHTML = '<p class="muted" style="margin:0;font-size:13px">Die Alben bei Spotify kommen beim nächsten Öffnen der Seite.</p>';
+    if (!el()) return;
+    el().innerHTML = small(`${esc(e.status === 429 ? e.message : 'Die Alben bei Spotify ließen sich gerade nicht laden.')} <button class="link" data-again>Noch einmal versuchen</button>`);
+    el().querySelector('[data-again]').onclick = () => artistFromSpotify(name, shown, key);
   }
 }
 
@@ -1958,7 +1967,7 @@ function bindMobileSearch() {
 // ---------------------------------------------------------------- Wiedergabe
 
 const albumFor = (t) => lib.byId.get(t.album_id) || { id: t.album_id, title: t.album || '', artist: t.albumArtist || t.artist, image: t.image, imageLarge: t.imageLarge };
-const spotifyTarget = () => (spotify.playbackMode() === 'connect' ? `Spotify-App auf ${spotify.chosenDevice()?.name || 'deinem Gerät'}` : 'auf diesem Gerät');
+const spotifyTarget = () => (spotify.playbackMode() === 'connect' ? `Spotify-App auf ${spotify.chosenDevice()?.name || 'deinem Gerät'}` : spotify.playbackMode() === 'mac' ? 'über die Spotify-App auf diesem Mac' : 'auf diesem Gerät');
 
 function viewPlayer(r) {
   const tab = r.params.get('tab') || 'lyrics';

@@ -148,31 +148,54 @@ export function logout() {
 // ---------------------------------------------------------------- Web API
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Verlangt Spotify eine Pause (429), warten alle Anfragen gemeinsam. Weiterfragen verlängert die Sperre nur.
-let pauseUntil = ls.get('bb.spotify.pause') || 0;
-function pauseFor(sec) {
-  pauseUntil = Math.max(pauseUntil, Date.now() + sec * 1000);
-  if (sec > 30) ls.set('bb.spotify.pause', pauseUntil); // auch nach dem Neuladen der Seite noch einhalten
+// Verlangt Spotify eine Pause (429), gilt sie für den betroffenen Bereich: Ein aufgebrauchtes Kontingent
+// (QUOTA_EXCEEDED) führt Spotify je Gruppe von Abfragen. Ist es bei Interpretenalben leer, gehen Suche, Playlists und
+// Abspielen weiter. Nur „zu schnell“ (ohne Grundangabe) hält alles kurz an. Weiterfragen verlängert die Sperre nur.
+const AREAS = { player: 'Abspielen', search: 'Suche', artists: 'Interpreten', albums: 'Alben', playlists: 'Playlists', tracks: 'Titel', me: 'Bibliothek' };
+function areaOf(path) {
+  const p = path.replace(API, '').split('?')[0];
+  if (p.startsWith('/me/player')) return 'player';
+  if (/^\/(me|users\/[^/]+)\/playlists/.test(p)) return 'playlists';
+  const a = p.split('/')[1];
+  return AREAS[a] ? a : 'me';
 }
-function pauseError(wait) {
-  const e = new Error(`Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa ${Math.max(1, Math.round(wait / 60))} Minuten geht es wieder.`);
+let pauses = ls.get('bb.spotify.pauses') || {}; // Bereich (oder „all“) → Uhrzeit, bis zu der Pause ist
+ls.del('bb.spotify.pause');
+const holdOf = (area) => Math.max(pauses.all || 0, pauses[area] || 0) - Date.now();
+function pauseFor(area, sec) {
+  pauses[area] = Math.max(pauses[area] || 0, Date.now() + sec * 1000);
+  if (sec > 30) ls.set('bb.spotify.pauses', pauses); // auch nach dem Neuladen der Seite noch einhalten
+}
+// Mitzählen, wofür heute Anfragen draufgehen. Spotify nennt seine Grenzen nicht; die Zahlen stehen in der Meldung.
+function count(area) {
+  const day = new Date().toDateString();
+  let c = ls.get('bb.spotify.count');
+  if (c?.day !== day) c = { day, n: {} };
+  c.n[area] = (c.n[area] || 0) + 1;
+  ls.set('bb.spotify.count', c);
+}
+function pauseError(wait, area) {
+  const n = Object.entries(ls.get('bb.spotify.count')?.n || {}).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${AREAS[k]} ${v}`).join(', ');
+  const e = new Error(`Spotify bremst gerade (${AREAS[area]}), weil zu viele Anfragen kamen. In etwa ${Math.max(1, Math.round(wait / 60))} Minuten geht es wieder. Anfragen heute auf diesem Gerät: ${n}.`);
   e.status = 429;
   e.wait = wait;
   return e;
 }
 
-/** once: bei 429 nicht selbst warten und wiederholen, sondern melden (e.wait). Für Titelstarts, siehe play(). */
+/** once: bei 429 nicht selbst warten und wiederholen, sondern gleich melden (e.wait). Für Titelstarts und Interpretenseiten. */
 export async function call(path, { method = 'GET', body, query, once = false } = {}) {
   const url = new URL(path.startsWith('http') ? path : API + path);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, v);
-  const control = path.startsWith('/me/player'); // Abspielen und Pause sollen es immer versuchen
+  const area = areaOf(path);
+  const control = area === 'player'; // Abspielen und Pause sollen es immer versuchen
   for (let attempt = 0; attempt < 4; attempt++) {
-    const hold = pauseUntil - Date.now();
+    const hold = holdOf(area);
     if (hold > 0 && !control) {
-      if (hold > 30000) throw pauseError(hold / 1000);
+      if (hold > 30000 || once) throw pauseError(hold / 1000, area);
       await sleep(hold + Math.random() * 300);
     }
     // Nie endlos warten: eine Anfrage, die nach 20 s keine Antwort hat, wird neu gestellt.
+    count(area);
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 20000);
     let r;
@@ -193,8 +216,8 @@ export async function call(path, { method = 'GET', body, query, once = false } =
       // Tageskontingent aufgebraucht (seit Juli 2026 eigens gekennzeichnet) oder nur zu schnell?
       const quota = JSON.stringify(await r.json().catch(() => '')).includes('QUOTA_EXCEEDED');
       const wait = parseInt(r.headers.get('Retry-After'), 10) || (quota ? 600 : 2 * (attempt + 1));
-      pauseFor(wait);
-      if (wait > 30 || once) throw pauseError(wait);
+      pauseFor(quota ? area : 'all', wait);
+      if (wait > 30 || once) throw pauseError(wait, area);
       if (control) await sleep(wait * 1000);
       continue;
     }
@@ -316,10 +339,10 @@ export async function savedAlbums(onProgress) {
   return library.albums;
 }
 
-export const album = (spotifyId) => shared('sp:album:' + spotifyId, 30, () => albumLive(spotifyId), { local: false });
+export const album = (spotifyId) => shared('sp:album:' + spotifyId, 180, () => albumLive(spotifyId), { local: false });
 
 /** Album-Suche (für eigene Alben, die nicht in der Spotify-Bibliothek sind), gemerkt. */
-export const findAlbums = (q) => shared('sp:find:' + norm(q), 7, () => search(q, 'album', 10));
+export const findAlbums = (q) => shared('sp:find:' + norm(q), 60, () => search(q, 'album', 10));
 
 async function albumLive(spotifyId) {
   const a = await call(`/albums/${spotifyId}`, { query: { market: 'from_token' } });
@@ -447,7 +470,10 @@ export const albumKey = (artist, title) => norm(String(artist).split(',')[0]) + 
 
 // ---------------------------------------------------------------- Wiedergabe
 const isTouchDevice = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-let mode = isTouchDevice() ? 'connect' : 'browser';
+// In der Mac-App von BulldogBeats spielt die Spotify-App auf dem Mac, direkt gesteuert (AppleScript, siehe macapp/).
+// Das kostet keine einzige Anfrage bei Spotify und kann deshalb nicht ausgebremst werden (Jürgen 30.12.2026).
+const macBridge = window.webkit?.messageHandlers?.spotifyMac;
+let mode = isTouchDevice() ? 'connect' : macBridge ? 'mac' : 'browser';
 export const playbackMode = () => mode;
 
 let sdkPlayer = null, deviceId = null, sdkReady = null;
@@ -474,7 +500,7 @@ function loadSdk() {
 }
 
 export async function ensurePlayer(volume = 1) {
-  if (mode === 'connect') return null;
+  if (mode !== 'browser') return null;
   if (deviceId) return deviceId;
   await loadSdk();
   if (!sdkPlayer) {
@@ -622,7 +648,76 @@ async function refusedError(uri) {
   return e;
 }
 
+// ---- Spotify-App auf dem Mac
+let macUri = null;    // was die App wirklich spielt (Spotify tauscht manche Titel gegen eine gleichwertige Aufnahme)
+let macAt = 0;        // wann lastState gelesen wurde
+let macLost = false;  // in der Spotify-App wurde von Hand etwas anderes gestartet
+let macTimer = null;
+
+async function mac(cmd, args = {}) {
+  let t;
+  const r = await Promise.race([
+    macBridge.postMessage({ cmd, ...args }),
+    new Promise((_, no) => { t = setTimeout(() => no(new Error('Die Spotify-App antwortet nicht.')), 15000); }),
+  ]).finally(() => clearTimeout(t));
+  if (r?.error) { const e = new Error(r.error); e.mac = r.code; throw e; }
+  return r;
+}
+const macDo = (cmd, args) => mac(cmd, args).catch((e) => emit({ type: 'error', message: e.message }));
+
+async function macStart(volume, wanted) {
+  const want = currentUri;
+  const before = await mac('state');
+  if (!wanted()) return;
+  await mac('play', { uri: want, volume: Math.round((volume ?? 1) * 100) });
+  for (let i = 0; i < 30 && wanted(); i++) {
+    const st = await mac('state');
+    if (!st.paused && (st.uri === want || st.uri !== before.uri)) {
+      macUri = st.uri;
+      macLost = false;
+      lastState = st;
+      macAt = Date.now();
+      return;
+    }
+    await sleep(200);
+  }
+  if (!wanted()) return;
+  const e = new Error('Die Spotify-App startet dieses Lied nicht. In eigenen Playlists findest du mit ⇄ eine andere Version.');
+  e.refused = true;
+  throw e;
+}
+
+async function macPosition() {
+  if (!currentUri || macLost) return lastState;
+  const no = askNo, old = lastState, since = (Date.now() - macAt) / 1000;
+  let st;
+  try { st = await mac('state'); } catch { return old; }
+  if (no !== askNo || starting || held) return null;
+  const nearEnd = old && !old.paused && old.dur && old.pos + since > old.dur - 4;
+  const end = () => { if (no === askNo && !endedFired) { endedFired = true; emit('ended'); } };
+  if (st.uri !== macUri || (st.paused && st.pos < 1 && nearEnd)) {
+    if (nearEnd) end();
+    else if (st.uri !== macUri) { macLost = true; lastState = { ...old, paused: true }; }
+    else lastState = st;
+    return lastState;
+  }
+  // Kurz vor Schluss selbst weiterschalten, damit Spotify nicht erst ein fremdes Lied anspielt
+  clearTimeout(macTimer);
+  const left = st.dur - st.pos;
+  if (!st.paused && st.dur && left < 1.6) macTimer = setTimeout(() => { if (lastState && !lastState.paused) end(); }, Math.max(0, left - 0.15) * 1000);
+  lastState = st;
+  macAt = Date.now();
+  return st;
+}
+
 async function sendStart(uris, volume, wanted, album) {
+  if (mode === 'mac') {
+    try { await macStart(volume, wanted); return; } catch (e) {
+      if (!['missing', 'denied'].includes(e.mac)) throw e;
+      mode = 'browser';
+      emit({ type: 'error', message: `${e.message} BulldogBeats spielt Spotify solange selbst.` });
+    }
+  }
   if (mode === 'connect') {
     const id = await connectDevice();
     if (!wanted()) return;
@@ -648,17 +743,26 @@ const remote = (path, query, method = 'PUT') => call(path, { method, query: { ..
 export function pause(now = false) {
   if (starting && !now) { // greift, sobald der Start durch ist; der vorige Titel verstummt sofort
     wantPaused = true;
+    if (mode === 'mac') return macDo('pause');
     return mode === 'connect' ? undefined : sdkPlayer?.pause();
   }
+  if (mode === 'mac') { clearTimeout(macTimer); if (lastState) lastState = { ...lastState, paused: true }; return macLost ? undefined : macDo('pause'); }
   return mode === 'connect' ? remote('/me/player/pause') : sdkPlayer?.pause();
 }
 export function resume() {
   wantPaused = false;
   if (held) { const h = held; held = null; return play(h.uris, h.volume, h.albumId).catch((e) => emit({ type: 'error', message: e.message })); }
+  if (mode === 'mac') return macLost ? play([currentUri]).catch((e) => emit({ type: 'error', message: e.message })) : macDo('resume');
   return mode === 'connect' ? remote('/me/player/play') : sdkPlayer?.resume();
 }
-export function seek(sec) { return mode === 'connect' ? remote('/me/player/seek', { position_ms: Math.round(sec * 1000) }) : sdkPlayer?.seek(Math.round(sec * 1000)); }
-export function setVolume(v) { if (mode !== 'connect') sdkPlayer?.setVolume(v); }
+export function seek(sec) {
+  if (mode === 'mac') { clearTimeout(macTimer); if (lastState) lastState = { ...lastState, pos: sec }; macAt = Date.now(); return macDo('seek', { sec }); }
+  return mode === 'connect' ? remote('/me/player/seek', { position_ms: Math.round(sec * 1000) }) : sdkPlayer?.seek(Math.round(sec * 1000));
+}
+export function setVolume(v) {
+  if (mode === 'mac') macDo('volume', { volume: Math.round(v * 100) });
+  else if (mode !== 'connect') sdkPlayer?.setVolume(v);
+}
 export function stop() {
   const wasPlaying = lastState && !lastState.paused;
   askNo++; // einen noch wartenden Start verwerfen
@@ -671,6 +775,7 @@ export const paused = () => (lastState ? lastState.paused : true);
 /** Aktueller Stand; bei Spotify Connect wird hier auch das Titelende erkannt. */
 export async function position() {
   if (starting || held) return null; // der Stand gehört noch zum vorigen Titel
+  if (mode === 'mac') return macPosition();
   if (mode === 'browser') {
     const s = await sdkPlayer?.getCurrentState();
     if (s) lastState = { pos: s.position / 1000, dur: s.duration / 1000, paused: s.paused, uri: s.track_window?.current_track?.uri };
@@ -696,13 +801,61 @@ export async function position() {
 
 // ---------------------------------------------------------------- Interpreten
 /** Interpreten bei Spotify über den Namen finden (genauer Treffer, sonst null). */
-/** Interpret und seine Alben bei Spotify, eine Woche im Browser gemerkt (spart Anfragen; Spotify bremst sonst). */
-export function artistWithAlbums(name) {
-  return shared('sp:artist:' + norm(name), 7, async () => {
-    const ar = await artistByName(name);
-    const albums = ar ? await artistAlbums(ar.id) : [];
-    return { ar, albums, at: Date.now() };
-  });
+const artistRuns = new Map();
+const fullAt = 30 * 864e5;
+/** Interpret und seine Alben bei Spotify. Einmal Geholtes bleibt auf dem Server und erscheint immer sofort; ist es
+ *  älter als 30 Tage oder unvollständig, wird es im Hintergrund erneuert. Beim ersten Mal meldet onPart(…) schon die
+ *  ersten Alben. Bremst Spotify, wird nicht gewartet: Dann kommt das, was da ist, sonst ein Fehler (Jürgen 30.12.). */
+export async function artistWithAlbums(name, onPart) {
+  const key = 'sp:artist:' + norm(name);
+  const saved = await sharedGet(key, 3650);
+  if (saved) {
+    if (Date.now() - (saved.at || 0) > fullAt) artistLive(key, name, saved).catch(() => {});
+    return saved;
+  }
+  return artistLive(key, name, null, onPart);
+}
+
+function artistLive(key, name, saved, onPart) {
+  if (!artistRuns.has(key)) {
+    const run = { parts: new Set(), last: null };
+    run.p = (async () => {
+      const pics = saved ? null : await sharedGet('sp:pics:' + norm(name), 30);
+      const ar = saved?.ar || pics?.ar || await artistByName(name, true);
+      const out = { ar, albums: [], at: Date.now() };
+      if (ar) {
+        const query = { include_groups: 'album,compilation', limit: 10, market: 'from_token' };
+        try {
+          let d;
+          try { d = await call(`/artists/${ar.id}/albums`, { query, once: true }); } catch (e) {
+            if (e.status !== 429 || saved) throw e;
+            // Interpretenalben gesperrt: wenigstens die Treffer der Albumsuche zeigen (eigener Bereich)
+            const f = await call('/search', { query: { q: `artist:"${name}"`, type: 'album', limit: 10, market: 'from_token' }, once: true });
+            d = { items: (f?.albums?.items ?? []).filter((x) => x?.artists?.some((y) => y.id === ar.id)) };
+            out.partial = true;
+            out.at = 0;
+          }
+          for (;;) {
+            out.albums.push(...(d?.items ?? []).filter(Boolean).map((a) => toAlbum(a)));
+            if (!d?.next || out.albums.length >= 100) break;
+            run.last = { ...out, partial: true };
+            run.parts.forEach((fn) => fn(run.last));
+            d = await call(d.next, { once: true }); // nacheinander, ohne Schwall
+          }
+        } catch (e) {
+          if (saved || !out.albums.length) throw e;
+          out.partial = true; // beim nächsten Öffnen wird der Rest geholt
+          out.at = 0;
+        }
+      }
+      sharedPut(key, out);
+      return out;
+    })().finally(() => artistRuns.delete(key));
+    artistRuns.set(key, run);
+  }
+  const run = artistRuns.get(key);
+  if (onPart) { run.parts.add(onPart); if (run.last) onPart(run.last); }
+  return run.p;
 }
 
 /** Foto und einige Alben für die Bildershow: höchstens 2 Anfragen statt der ganzen Diskografie (bis zu 11). */
@@ -715,8 +868,8 @@ export async function artistPics(name) {
   });
 }
 
-export async function artistByName(name) {
-  const d = await search(`artist:${name}`, 'artist', 10);
+export async function artistByName(name, once = false) {
+  const d = await call('/search', { query: { q: `artist:${name}`, type: 'artist', limit: 10, market: 'from_token' }, once });
   const items = (d?.artists?.items ?? []).filter(Boolean);
   const hit = items.find((a) => norm(a.name) === norm(name));
   return hit ? { id: hit.id, name: hit.name, image: image(hit.images, 640), genres: hit.genres ?? [] } : null;
