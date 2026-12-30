@@ -1,9 +1,10 @@
 // BulldogBeats als Mac-App: zeigt die Web-App und steuert für Spotify-Titel die Spotify-App auf dem Mac.
 // Die Steuerung läuft lokal über AppleScript und kostet kein Spotify-Kontingent (web/js/spotify.js, Modus „mac“).
-import AppKit
+import Cocoa
 import WebKit
 
 let home = URL(string: "https://plexroon.tailf302bf.ts.net/")!
+let loginHosts: Set<String> = ["accounts.spotify.com", "challenge.spotify.com", "login.tidal.com", "auth.tidal.com"]
 
 final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let bundle = "com.spotify.client"
@@ -82,87 +83,212 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
-    private var window: NSWindow!
-    private var web: WKWebView!
-    private var activity: NSObjectProtocol?
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+  var window: NSWindow!
+  var web: WKWebView!
+  var popups: [NSWindow] = []
+  var inLogin = false
+  var activity: NSObjectProtocol?
+  var openExternal: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
-    func applicationDidFinishLaunching(_ n: Notification) {
-        // Verdeckt oder minimiert muss der nächste Titel trotzdem pünktlich starten
-        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Musikwiedergabe")
-        let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
-        cfg.mediaTypesRequiringUserActionForPlayback = []
-        cfg.preferences.isElementFullscreenEnabled = true
-        if #available(macOS 14.0, *) { cfg.preferences.inactiveSchedulingPolicy = .none }
-        cfg.userContentController.addScriptMessageHandler(SpotifyBridge(), contentWorld: .page, name: "spotifyMac")
-        web = WKWebView(frame: .zero, configuration: cfg)
-        web.navigationDelegate = self
-        web.uiDelegate = self
-        web.allowsBackForwardNavigationGestures = true
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "BulldogBeats"
-        window.isReleasedWhenClosed = false
-        window.contentView = web
-        window.center()
-        window.setFrameAutosaveName("BulldogBeats")
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        web.load(URLRequest(url: home))
+  func applicationDidFinishLaunching(_ note: Notification) {
+    buildMenu()
+    // Verdeckt oder minimiert muss der nächste Titel trotzdem pünktlich starten
+    activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Musikwiedergabe")
+    let c = WKWebViewConfiguration()
+    c.websiteDataStore = .default()
+    c.mediaTypesRequiringUserActionForPlayback = []
+    c.allowsAirPlayForMediaPlayback = true
+    c.applicationNameForUserAgent = "Version/27.0 Safari/605.1.15"
+    c.preferences.isElementFullscreenEnabled = true
+    // Musik soll auch bei verdecktem Fenster ungebremst weiterlaufen
+    if #available(macOS 14.0, *) { c.preferences.inactiveSchedulingPolicy = .none }
+    c.userContentController.addScriptMessageHandler(SpotifyBridge(), contentWorld: .page, name: "spotifyMac")
+
+    web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1400, height: 900), configuration: c)
+    web.navigationDelegate = self
+    web.uiDelegate = self
+    web.allowsBackForwardNavigationGestures = true
+    web.underPageBackgroundColor = .windowBackgroundColor
+    let zoom = UserDefaults.standard.double(forKey: "zoom")
+    if zoom > 0 { web.pageZoom = zoom }
+
+    window = NSWindow(contentRect: web.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    window.title = "BulldogBeats"
+    window.contentView = web
+    window.minSize = NSSize(width: 480, height: 400)
+    window.isReleasedWhenClosed = false
+    window.collectionBehavior.insert(.fullScreenPrimary)
+    window.tabbingMode = .disallowed
+    window.delegate = self
+    window.center()
+    window.setFrameAutosaveName("Hauptfenster")
+    window.makeKeyAndOrderFront(nil)
+    window.makeFirstResponder(web)
+    web.load(URLRequest(url: home))
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  // Rotes Kreuz versteckt nur das Fenster, die Musik läuft weiter. Klick aufs Dock-Symbol holt es zurück.
+  func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { false }
+  func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    window.makeKeyAndOrderFront(nil); return true
+  }
+  func applicationSupportsSecureRestorableState(_ a: NSApplication) -> Bool { true }
+  func windowWillClose(_ n: Notification) {
+    if let w = n.object as? NSWindow, w !== window {
+      DispatchQueue.main.async { self.popups.removeAll { $0 === w } }
     }
+  }
 
-    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows v: Bool) -> Bool { window.makeKeyAndOrderFront(nil); return true }
+  // MARK: Wohin mit Links
+  func isOwn(_ u: URL?) -> Bool { u?.host?.lowercased() == home.host }
 
-    @objc func reload(_ s: Any?) {
-        if web.url?.host == home.host { web.reload() } else { web.load(URLRequest(url: home)) }
+  func webView(_ v: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler done: @escaping (WKNavigationActionPolicy) -> Void) {
+    guard v === web, let u = a.request.url, let target = a.targetFrame, target.isMainFrame else { return done(.allow) }
+    let scheme = u.scheme?.lowercased() ?? ""
+    if ["about", "blob", "data"].contains(scheme) { return done(.allow) }
+    guard scheme == "https" || scheme == "http" else {
+      if ["mailto", "spotify", "tidal"].contains(scheme), a.navigationType == .linkActivated { openExternal(u) }
+      return done(.cancel)
     }
+    if isOwn(u) { inLogin = false; return done(.allow) }
+    if loginHosts.contains(u.host?.lowercased() ?? "") { inLogin = true; return done(.allow) }
+    // Während einer Anmeldung (z. B. Spotify über Google oder Apple) alles im Fenster lassen
+    if inLogin { return done(.allow) }
+    openExternal(u)
+    done(.cancel)
+  }
 
-    // Eigene Adresse und Spotify-/Tidal-Anmeldung bleiben in der App, alles andere geht an den Standardbrowser
-    func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler done: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = a.request.url, a.targetFrame?.isMainFrame ?? true else { done(.allow); return }
-        let host = url.host ?? ""
-        let login = ["accounts.spotify.com", "challenge.spotify.com", "login.tidal.com", "accounts.google.com", "appleid.apple.com", "www.facebook.com"]
-        if a.targetFrame != nil && (host == home.host || login.contains(host) || url.scheme == "about") { done(.allow); return }
-        if ["http", "https", "mailto", "spotify", "tidal"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
-        done(.cancel)
+  func webView(_ v: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    guard let u = a.request.url else { return nil }
+    let http = ["https", "http"].contains(u.scheme?.lowercased() ?? "")
+    if a.request.httpMethod?.uppercased() == "POST" && http {
+      // Formularsuche (Offizielle Deutsche Charts): kann nicht an den Standardbrowser übergeben werden
+      let p = WKWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 800), configuration: c)
+      p.uiDelegate = self
+      p.navigationDelegate = self
+      let w = NSWindow(contentRect: p.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+      w.title = u.host ?? "BulldogBeats"
+      w.contentView = p
+      w.isReleasedWhenClosed = false
+      w.delegate = self
+      w.center()
+      w.makeKeyAndOrderFront(nil)
+      popups.append(w)
+      return p
     }
+    if v === web && http && (isOwn(u) || inLogin) { v.load(a.request) }
+    else if http || ["mailto", "spotify", "tidal"].contains(u.scheme?.lowercased() ?? "") { openExternal(u) }
+    return nil
+  }
+  func webViewDidClose(_ v: WKWebView) { if v !== web { v.window?.close() } }
 
-    func webView(_ w: WKWebView, didFailProvisionalNavigation nav: WKNavigation!, withError e: Error) {
-        if (e as NSError).code == NSURLErrorCancelled || (e as NSError).code == 102 { return }
-        w.loadHTMLString("<body style='font:16px -apple-system;padding:60px'><h2>BulldogBeats ist nicht erreichbar</h2><p>Läuft der Server? Ist NordVPN aus? Danach ⌘R drücken.</p></body>", baseURL: nil)
-    }
+  // MARK: Fehler
+  func webView(_ v: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
+    let ns = e as NSError
+    if ns.code == NSURLErrorCancelled || ns.domain == "WebKitErrorDomain" || v !== web { return }
+    let why = ns.localizedDescription.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+    v.loadHTMLString("""
+    <!doctype html><html lang="de"><meta charset="utf-8"><title>BulldogBeats</title>
+    <style>:root{color-scheme:light dark}body{font:16px -apple-system;display:grid;place-items:center;height:90vh;text-align:center;background:#F6F0E8;color:#222}
+    div{max-width:30em}a{display:inline-block;margin-top:1em;padding:.6em 1.4em;border-radius:9px;background:#b5532a;color:#fff;text-decoration:none}
+    small{opacity:.65}@media(prefers-color-scheme:dark){body{background:#141A26;color:#eee}}</style>
+    <div><h2>Der Musikserver ist nicht erreichbar</h2>
+    <p>Schau nach, ob der Server läuft und Tailscale verbunden ist. Ist NordVPN an, schalte es kurz aus.</p>
+    <a href="\(home.absoluteString)">Noch einmal versuchen</a><p><small>\(why)</small></p></div></html>
+    """, baseURL: nil)
+  }
+  func webViewWebContentProcessDidTerminate(_ v: WKWebView) { if v === web { v.load(URLRequest(url: home)) } }
 
-    func webView(_ w: WKWebView, runOpenPanelWith p: WKOpenPanelParameters, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping ([URL]?) -> Void) {
-        let o = NSOpenPanel()
-        o.allowsMultipleSelection = p.allowsMultipleSelection
-        o.begin { done($0 == .OK ? o.urls : nil) }
-    }
-}
+  // MARK: Rückfragen und Dateiauswahl der Seite
+  func webView(_ v: WKWebView, runJavaScriptAlertPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping () -> Void) {
+    let a = NSAlert(); a.messageText = "BulldogBeats"; a.informativeText = m; a.addButton(withTitle: "OK")
+    a.beginSheetModal(for: v.window ?? window) { _ in done() }
+  }
+  func webView(_ v: WKWebView, runJavaScriptConfirmPanelWithMessage m: String, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping (Bool) -> Void) {
+    let a = NSAlert(); a.messageText = "BulldogBeats"; a.informativeText = m
+    a.addButton(withTitle: "OK"); a.addButton(withTitle: "Abbrechen")
+    a.beginSheetModal(for: v.window ?? window) { done($0 == .alertFirstButtonReturn) }
+  }
+  func webView(_ v: WKWebView, runJavaScriptTextInputPanelWithPrompt m: String, defaultText d: String?, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping (String?) -> Void) {
+    let a = NSAlert(); a.messageText = "BulldogBeats"; a.informativeText = m
+    let t = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24)); t.stringValue = d ?? ""
+    a.accessoryView = t; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Abbrechen")
+    a.window.initialFirstResponder = t
+    a.beginSheetModal(for: v.window ?? window) { done($0 == .alertFirstButtonReturn ? t.stringValue : nil) }
+  }
+  func webView(_ v: WKWebView, runOpenPanelWith p: WKOpenPanelParameters, initiatedByFrame f: WKFrameInfo, completionHandler done: @escaping ([URL]?) -> Void) {
+    let o = NSOpenPanel()
+    o.allowsMultipleSelection = p.allowsMultipleSelection
+    o.canChooseDirectories = p.allowsDirectories
+    o.canChooseFiles = !p.allowsDirectories
+    o.beginSheetModal(for: v.window ?? window) { done($0 == .OK ? o.urls : nil) }
+  }
 
-func buildMenu(_ d: AppDelegate) -> NSMenu {
+  // MARK: Menü
+  @objc func reload(_ s: Any?) { isOwn(web.url) ? _ = web.reload() : goHome(s) }
+  @objc func goHome(_ s: Any?) { inLogin = false; window.makeKeyAndOrderFront(nil); web.load(URLRequest(url: home)) }
+  @objc func back(_ s: Any?) { web.goBack() }
+  @objc func forward(_ s: Any?) { web.goForward() }
+  func setZoom(_ z: CGFloat) { web.pageZoom = min(3, max(0.5, z)); UserDefaults.standard.set(Double(web.pageZoom), forKey: "zoom") }
+  @objc func zoomIn(_ s: Any?) { setZoom(web.pageZoom + 0.1) }
+  @objc func zoomOut(_ s: Any?) { setZoom(web.pageZoom - 0.1) }
+  @objc func zoomReset(_ s: Any?) { setZoom(1) }
+  @objc func showMain(_ s: Any?) { window.makeKeyAndOrderFront(nil) }
+
+  func buildMenu() {
     let bar = NSMenu()
-    func sub(_ title: String, _ items: [NSMenuItem]) {
-        let m = NSMenu(title: title); items.forEach(m.addItem)
-        let i = NSMenuItem(); i.submenu = m; bar.addItem(i)
+    func menu(_ title: String) -> NSMenu {
+      let i = NSMenuItem(), m = NSMenu(title: title); i.submenu = m; bar.addItem(i); return m
     }
-    func item(_ t: String, _ s: Selector, _ k: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
-        let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.keyEquivalentModifierMask = mods; return i
+    func add(_ m: NSMenu, _ t: String, _ s: Selector, _ k: String = "", _ mods: NSEvent.ModifierFlags = .command, mine: Bool = false) {
+      let i = NSMenuItem(title: t, action: s, keyEquivalent: k); i.keyEquivalentModifierMask = mods
+      if mine { i.target = self }
+      m.addItem(i)
     }
-    sub("BulldogBeats", [item("BulldogBeats ausblenden", #selector(NSApplication.hide(_:)), "h"), .separator(),
-                         item("BulldogBeats beenden", #selector(NSApplication.terminate(_:)), "q")])
-    sub("Bearbeiten", [item("Widerrufen", Selector(("undo:")), "z"), item("Wiederholen", Selector(("redo:")), "z", [.command, .shift]), .separator(),
-                       item("Ausschneiden", #selector(NSText.cut(_:)), "x"), item("Kopieren", #selector(NSText.copy(_:)), "c"),
-                       item("Einsetzen", #selector(NSText.paste(_:)), "v"), item("Alles auswählen", #selector(NSText.selectAll(_:)), "a")])
-    let r = item("Neu laden", #selector(AppDelegate.reload(_:)), "r"); r.target = d
-    sub("Darstellung", [r, item("Vollbild", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])])
-    sub("Fenster", [item("Im Dock ablegen", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Schließen", #selector(NSWindow.performClose(_:)), "w")])
-    return bar
+    let app = menu("BulldogBeats")
+    add(app, "Über BulldogBeats", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+    app.addItem(.separator())
+    add(app, "BulldogBeats ausblenden", #selector(NSApplication.hide(_:)), "h")
+    add(app, "Andere ausblenden", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+    add(app, "Alle einblenden", #selector(NSApplication.unhideAllApplications(_:)))
+    app.addItem(.separator())
+    add(app, "BulldogBeats beenden", #selector(NSApplication.terminate(_:)), "q")
+
+    let edit = menu("Bearbeiten")
+    add(edit, "Widerrufen", Selector(("undo:")), "z")
+    add(edit, "Wiederholen", Selector(("redo:")), "z", [.command, .shift])
+    edit.addItem(.separator())
+    add(edit, "Ausschneiden", #selector(NSText.cut(_:)), "x")
+    add(edit, "Kopieren", #selector(NSText.copy(_:)), "c")
+    add(edit, "Einsetzen", #selector(NSText.paste(_:)), "v")
+    add(edit, "Alles auswählen", #selector(NSText.selectAll(_:)), "a")
+
+    let view = menu("Darstellung")
+    add(view, "Neu laden", #selector(reload(_:)), "r", mine: true)
+    add(view, "Startseite", #selector(goHome(_:)), "h", [.command, .shift], mine: true)
+    add(view, "Zurück", #selector(back(_:)), "[", mine: true)
+    add(view, "Vorwärts", #selector(forward(_:)), "]", mine: true)
+    view.addItem(.separator())
+    add(view, "Vergrößern", #selector(zoomIn(_:)), "+", mine: true)
+    add(view, "Verkleinern", #selector(zoomOut(_:)), "-", mine: true)
+    add(view, "Originalgröße", #selector(zoomReset(_:)), "0", mine: true)
+    view.addItem(.separator())
+    add(view, "Vollbild", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+
+    let win = menu("Fenster")
+    add(win, "BulldogBeats zeigen", #selector(showMain(_:)), "1", mine: true)
+    add(win, "Schließen", #selector(NSWindow.performClose(_:)), "w")
+    add(win, "Im Dock ablegen", #selector(NSWindow.performMiniaturize(_:)), "m")
+    add(win, "Zoomen", #selector(NSWindow.performZoom(_:)))
+    NSApp.mainMenu = bar
+    NSApp.windowsMenu = win
+  }
 }
 
 let app = NSApplication.shared
-let delegate = AppDelegate()
+let delegate = App()
 app.delegate = delegate
-app.mainMenu = buildMenu(delegate)
 app.setActivationPolicy(.regular)
 app.run()
