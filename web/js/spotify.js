@@ -470,10 +470,12 @@ export const albumKey = (artist, title) => norm(String(artist).split(',')[0]) + 
 
 // ---------------------------------------------------------------- Wiedergabe
 const isTouchDevice = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-// In der Mac-App von BulldogBeats spielt die Spotify-App auf dem Mac, direkt gesteuert (AppleScript, siehe macapp/).
-// Das kostet keine einzige Anfrage bei Spotify und kann deshalb nicht ausgebremst werden (Jürgen 30.12.2026).
+// In der Mac-App von BulldogBeats kann ersatzweise die Spotify-App auf dem Mac spielen (AppleScript, siehe macapp/). Das
+// kostet keine Anfrage bei Spotify. Nur während einer Sperre des Abspielens, denn Spotify drängt sich bei jedem Titelstart
+// in den Vordergrund (Jürgen 30.12.2026); sonst spielt BulldogBeats selbst.
 const macBridge = window.webkit?.messageHandlers?.spotifyMac;
-let mode = isTouchDevice() ? 'connect' : macBridge ? 'mac' : 'browser';
+let macOff = !macBridge; // Spotify-App fehlt oder darf nicht gesteuert werden
+let mode = isTouchDevice() ? 'connect' : 'browser';
 export const playbackMode = () => mode;
 
 let sdkPlayer = null, deviceId = null, sdkReady = null;
@@ -527,7 +529,7 @@ export async function ensurePlayer(volume = 1) {
 export function activate() { try { sdkPlayer?.activateElement?.(); } catch { /* egal */ } }
 
 function onSdkState(state) {
-  if (!state || !currentUri || held || (starting && state.paused)) return;
+  if (mode !== 'browser' || !state || !currentUri || held || (starting && state.paused)) return;
   if (!state.paused) settled = true;
   lastState = { pos: state.position / 1000, dur: state.duration / 1000, paused: state.paused, uri: state.track_window?.current_track?.uri };
   emit('state');
@@ -627,6 +629,7 @@ async function start(uris, volume, wanted, albumId) {
         throw why;
       }
       if (e.status === 404 && mode === 'connect' && deviceSeen) { deviceSeen = 0; continue; } // Gerät ist weg: neu suchen
+      if (e.status === 429 && e.wait > 30 && mode === 'browser' && !macOff) continue; // die Spotify-App übernimmt
       if (e.status !== 429 || e.wait > 30 || attempt >= 3) throw e;
       if (wanted()) emit({ type: 'error', message: `Spotify bremst kurz. Das Lied startet in ${Math.ceil(e.wait)} Sekunden.` });
       await sleep(e.wait * 1000);
@@ -710,12 +713,29 @@ async function macPosition() {
   return st;
 }
 
+/** Vor jedem Titelstart: Ist das Abspielen länger gesperrt, übernimmt die Spotify-App; danach spielt BulldogBeats wieder selbst. */
+async function pickMode() {
+  if (mode === 'connect' || !macBridge) return;
+  const next = !macOff && holdOf('player') > (mode === 'mac' ? 0 : 30e3) ? 'mac' : 'browser';
+  if (next === mode) return;
+  if (mode === 'mac') { clearTimeout(macTimer); if (!macLost) await mac('pause').catch(() => {}); }
+  else {
+    await sdkPlayer?.pause().catch(() => {});
+    emit({ type: 'error', message: 'Spotify bremst gerade das Abspielen. Solange spielt die Spotify-App auf diesem Mac.' });
+  }
+  lastState = null;
+  mode = next;
+}
+
 async function sendStart(uris, volume, wanted, album) {
+  await pickMode();
+  if (!wanted()) return;
   if (mode === 'mac') {
     try { await macStart(volume, wanted); return; } catch (e) {
       if (!['missing', 'denied'].includes(e.mac)) throw e;
+      macOff = true;
       mode = 'browser';
-      emit({ type: 'error', message: `${e.message} BulldogBeats spielt Spotify solange selbst.` });
+      if (e.mac === 'denied') emit({ type: 'error', message: e.message });
     }
   }
   if (mode === 'connect') {
