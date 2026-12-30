@@ -219,4 +219,4 @@ Die Musikdateien werden nur geändert, wenn in der `.env` MUSIC_MODE=rw steht (T
 
 ## Mac-App (macapp/)
 
-Kleine Hülle in Swift, die BulldogBeats zeigt und Spotify-Titel über die Spotify-App auf dem Mac abspielt (AppleScript). Das Abspielen kostet dort keine Anfragen bei Spotify. `macapp/bauen.sh` baut die App auf dem Mac neu und ersetzt `/Applications/BulldogBeats.app`; die bisherige bleibt als Sicherung im Benutzerordner. Beim ersten Spotify-Titel fragt macOS, ob BulldogBeats Spotify steuern darf. Ohne Spotify-App oder Erlaubnis spielt BulldogBeats wie im Browser.
+Kleine Hülle in Swift, die BulldogBeats zeigt und Spotify-Titel über die Spotify-App auf dem Mac abspielt (AppleScript). Das Abspielen kostet dort keine Anfragen bei Spotify. `macapp/bauen.sh` baut die App auf dem Mac neu und ersetzt `/Applications/BulldogBeats.app`; die bisherige bleibt als Sicherung im Benutzerordner. Beim ersten Spotify-Titel fragt macOS, ob BulldogBeats Spotify steuern darf. Spotify bleibt dabei im Hintergrund, und seine Lautstärke ändert nur der Regler in BulldogBeats. Ohne Spotify-App oder Erlaubnis spielt BulldogBeats wie im Browser.

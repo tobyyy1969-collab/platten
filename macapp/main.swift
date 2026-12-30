@@ -9,6 +9,9 @@ let loginHosts: Set<String> = ["accounts.spotify.com", "challenge.spotify.com", 
 final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let bundle = "com.spotify.client"
     private var app: NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first }
+    private var guardTimer: Timer?
+    private var guardEnd = Date.distantPast
+    private var before: NSRunningApplication?
 
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler reply: @escaping (Any?, String?) -> Void) {
         // Nur BulldogBeats selbst darf steuern, keine fremde oder eingebettete Seite
@@ -24,10 +27,13 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
             guard let uri = d["uri"] as? String, uri.range(of: "^spotify:track:[A-Za-z0-9]{22}$", options: .regularExpression) != nil else {
                 reply(["error": "Ungültiger Titel.", "code": "failed"], nil); return
             }
-            let vol = max(0, min(100, (d["volume"] as? NSNumber)?.intValue ?? 100))
             launch { ok in
                 guard ok else { reply(["error": "Die Spotify-App ist auf diesem Mac nicht installiert.", "code": "missing"], nil); return }
-                reply(self.run("set sound volume to \(vol)\nplay track \"\(uri)\"").1, nil)
+                // Die Lautstärke bleibt, wie sie in Spotify steht. Nur der Regler in BulldogBeats ändert sie („volume“).
+                self.keepBehind()
+                let res = self.run("play track \"\(uri)\"").1
+                if self.guardTimer?.isValid == true { self.guardEnd = Date().addingTimeInterval(2.5) }
+                reply(res, nil)
             }
         case "pause", "resume", "seek", "volume":
             guard app != nil else { reply(["ok": true], nil); return }
@@ -52,10 +58,30 @@ final class SpotifyBridge: NSObject, WKScriptMessageHandlerWithReply {
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = false
         cfg.hides = true
+        keepBehind(6)
         NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
             // Spotify nimmt Befehle erst an, wenn es sich angemeldet hat
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { done(err == nil) }
         }
+    }
+
+    /// „play track“ holt Spotify ungefragt nach vorn (bekannter Fehler seit Spotify 1.2.31, kommt etwas verzögert).
+    /// Deshalb kurz aufpassen und Spotify gleich wieder ausblenden. War Spotify schon vorn, bleibt es dort.
+    private func keepBehind(_ seconds: TimeInterval = 2.5) {
+        guardTimer?.invalidate()
+        let front = NSWorkspace.shared.frontmostApplication
+        // Schnelles Weiterklicken: Kam Spotify nur durch den Start davor nach vorn, gilt weiter die App von vorher
+        if front?.bundleIdentifier != bundle { before = front } else if Date() > guardEnd { return }
+        guard let back = before else { return }
+        guardEnd = Date().addingTimeInterval(seconds)
+        let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] t in
+            guard let self, Date() < self.guardEnd else { t.invalidate(); return }
+            guard let spotify = self.app, spotify.isActive else { return }
+            spotify.hide() // macOS gibt damit der App davor den Vordergrund zurück
+            if back == NSRunningApplication.current { NSApp.activate(ignoringOtherApps: true) } else { back.activate() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        guardTimer = t
     }
 
     private func state() -> [String: Any] {
