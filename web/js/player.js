@@ -141,6 +141,8 @@ export class Player extends EventTarget {
 
   load(autoplay) {
     const t = this.current;
+    const auto = this.auto; // von selbst weitergelaufen, nicht angeklickt
+    this.auto = false;
     if (!t) return;
     this.stopFade();
     if (this.preloaded !== t.id && this.other.getAttribute('src')) {
@@ -162,7 +164,10 @@ export class Player extends EventTarget {
           uris.push(n.uri);
         }
       }
-      spotify.play(uris, this.vol).catch((e) => { if (this.current !== t || this.engine !== 'spotify') return; this.sp.paused = true; this.fail(e.message); this.dispatchEvent(new Event('state')); });
+      spotify.play(uris, this.vol, t.album_id).catch((e) => { if (this.current !== t || this.engine !== 'spotify') return; this.sp.paused = true; this.fail(e.message); this.dispatchEvent(new Event('state'));
+        // Läuft die Liste von selbst weiter, soll ein einzelnes gesperrtes Lied sie nicht anhalten (höchstens 5 hintereinander).
+        if (e.refused && auto && this.pos < this.order.length - 1 && (this.skipped = (this.skipped || 0) + 1) <= 5) { this.auto = true; this.next(); }
+      }).then(() => { if (this.current === t && !this.sp.paused) this.skipped = 0; });
       this.startPolling();
     } else {
       if (this.engine === 'spotify') spotify.stop();
@@ -266,7 +271,9 @@ export class Player extends EventTarget {
 
   onEnded() {
     if (this.repeat === 'one') { this.seekTo(0); if (this.engine === 'spotify') this.load(true); else this.play(); return; }
+    this.auto = true;
     this.next();
+    this.auto = false;
   }
 
   seekTo(sec) {

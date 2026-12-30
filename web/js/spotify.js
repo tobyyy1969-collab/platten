@@ -457,6 +457,9 @@ let currentUri = null, runUris = [], lastState = null, started = false, endedFir
 let starting = false, settled = false;
 let askNo = 0, lastAsk = 0, startRun = Promise.resolve(); // nur der zuletzt gewünschte Titel wird gestartet
 let held = null, wantPaused = false; // Pause gedrückt, bevor der Titel gestartet war
+// Spotify lehnt „spiele genau diesen Titel“ manchmal ab (403 „Restriction violated“, gemeldet 30.12.2026),
+// nimmt denselben Titel aber als Teil seines Albums an. viaAlbumUntil: so lange gleich diesen Weg nehmen.
+let viaAlbumUntil = 0, inAlbum = false, seen = false;
 let kicked = false; // Browser-Player: neuer Titel einmal angestoßen (gegen stummes Abspielen, Jürgen 22.12.)
 
 function loadSdk() {
@@ -484,7 +487,7 @@ export async function ensurePlayer(volume = 1) {
     sdkPlayer.addListener('authentication_error', ({ message }) => emit({ type: 'error', message: 'Spotify-Anmeldung: ' + message }));
     sdkPlayer.addListener('account_error', () => emit({ type: 'error', message: 'Für die Wiedergabe ist Spotify Premium nötig.' }));
     sdkPlayer.addListener('playback_error', ({ message }) => emit({ type: 'error', message: 'Spotify: ' + message }));
-    sdkPlayer.addListener('not_ready', () => { deviceId = null; });
+    sdkPlayer.addListener('not_ready', ({ device_id }) => { if (device_id === deviceId) deviceId = null; });
   }
   const ready = new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('Der Spotify-Player antwortet nicht.')), 15000);
@@ -510,6 +513,10 @@ function onSdkState(state) {
     const uri = currentUri;
     setTimeout(() => { if (currentUri === uri && lastState && !lastState.paused) sdkPlayer?.resume(); }, 400);
   }
+  // Über das Album gestartet, spielt Spotify danach dessen nächstes Lied: Das ist für uns das Titelende.
+  const isOurs = now?.uri === currentUri || now?.linked_from?.uri === currentUri;
+  if (isOurs) seen = true;
+  else if (inAlbum && seen && now && !starting && !endedFired) { endedFired = true; emit('ended'); return; }
   const prev = state.track_window?.previous_tracks ?? [];
   const cur = state.track_window?.current_track;
   const finished = state.paused && state.position === 0 &&
@@ -545,7 +552,7 @@ async function connectDevice() {
 /** uris: aktueller Titel und (bei Spotify Connect) die folgenden Spotify-Titel, damit die App auch bei gesperrtem iPhone weiterspielt.
  *  Jeder Start kostet eine Anfrage bei Spotify. Darum startet der erste Klick sofort, bei schnell folgenden Klicks aber
  *  nur noch der letzte; und es läuft immer nur ein Start, damit sich zwei nicht überholen. */
-export async function play(uris, volume) {
+export async function play(uris, volume, albumId) {
   uris = [].concat(uris);
   const no = ++askNo;
   const quick = Date.now() - lastAsk < 800;
@@ -555,22 +562,44 @@ export async function play(uris, volume) {
   started = false;
   starting = true;
   settled = false;
+  seen = false;
   held = null;
   wantPaused = false;
   const wanted = () => no === askNo;
   if (quick) await sleep(350);
   if (wanted()) await startRun;
   if (!wanted()) return;
-  const run = start(uris, volume, wanted);
+  const run = start(uris, volume, wanted, albumId);
   startRun = run.catch(() => {});
   try { await run; } finally { if (wanted()) starting = false; }
 }
 
 /** Einen Titel starten. Bremst Spotify kurz (429), warten und es noch einmal versuchen, aber nur, solange er noch gewünscht ist. */
-async function start(uris, volume, wanted) {
+const isRestricted = (e) => e.status === 403 && /restriction/i.test(`${e.message} ${e.reason || ''}`);
+
+async function start(uris, volume, wanted, albumId) {
+  const album = /^sp:[A-Za-z0-9]+$/.test(albumId || '') ? `spotify:album:${albumId.slice(3)}` : '';
+  let useAlbum = !!album && Date.now() < viaAlbumUntil;
+  let refused = 0;
   for (let attempt = 0; wanted(); attempt++) {
-    if (wantPaused) { held = { uris, volume }; return; }
-    try { await sendStart(uris, volume, wanted); break; } catch (e) {
+    if (wantPaused) { held = { uris, volume, albumId }; return; }
+    try {
+      await sendStart(uris, volume, wanted, useAlbum ? album : '');
+      if (useAlbum && refused === 1) viaAlbumUntil = Date.now() + 30 * 60e3;
+      break;
+    } catch (e) {
+      if (isRestricted(e)) {
+        refused++;
+        if (refused === 1 && album) { useAlbum = !useAlbum; continue; } // den anderen Weg versuchen
+        const why = await refusedError(uris[0]);
+        if (why.unplayable || !wanted()) throw why; // liegt am Lied: neu anmelden hilft nicht
+        if (refused <= 2 && mode === 'browser') { // Spotify-Player neu anmelden, dann noch einmal
+          refused = 2; useAlbum = false; viaAlbumUntil = 0;
+          sdkPlayer?.disconnect(); deviceId = null; lastState = null;
+          continue;
+        }
+        throw why;
+      }
       if (e.status === 404 && mode === 'connect' && deviceSeen) { deviceSeen = 0; continue; } // Gerät ist weg: neu suchen
       if (e.status !== 429 || e.wait > 30 || attempt >= 3) throw e;
       if (wanted()) emit({ type: 'error', message: `Spotify bremst kurz. Das Lied startet in ${Math.ceil(e.wait)} Sekunden.` });
@@ -580,24 +609,38 @@ async function start(uris, volume, wanted) {
   if (wanted() && wantPaused) pause(true);
 }
 
-async function sendStart(uris, volume, wanted) {
+/** Verständliche Meldung, wenn Spotify einen Titel gar nicht starten will. */
+async function refusedError(uri) {
+  const t = await call(`/tracks/${uri.split(':').pop()}`, { query: { market: 'from_token' }, once: true }).catch(() => null);
+  const name = t?.name ? `„${t.name}“` : 'dieses Lied';
+  const gone = t?.is_playable === false;
+  const e = new Error(gone
+    ? `Spotify bietet ${name} gerade nicht zum Abspielen an. In eigenen Playlists findest du mit ⇄ eine andere Version.`
+    : `Spotify lehnt es gerade ab, ${name} zu starten (Restriction violated).`);
+  e.refused = true;
+  e.unplayable = gone;
+  return e;
+}
+
+async function sendStart(uris, volume, wanted, album) {
   if (mode === 'connect') {
     const id = await connectDevice();
     if (!wanted()) return;
-    runUris = uris.slice(0, 50);
+    runUris = album ? uris.slice(0, 1) : uris.slice(0, 50);
     lastState = { pos: 0, dur: 0, paused: false, uri: currentUri };
-    await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: runUris }, once: true });
+    await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: album ? { context_uri: album, offset: { uri: currentUri } } : { uris: runUris }, once: true });
     deviceSeen = Date.now();
     return;
   }
   kicked = false;
+  inAlbum = !!album;
   const id = await ensurePlayer(volume);
   // Läuft noch ein Spotify-Titel, ihn erst anhalten: direkt darüber gestartet blieb der neue Titel teils stumm.
   if (lastState && !lastState.paused) { try { await sdkPlayer?.pause(); lastState.paused = true; } catch { /* egal */ } }
   if (!wanted()) return;
   runUris = [currentUri];
   settled = false;
-  await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: { uris: runUris }, once: true });
+  await call('/me/player/play', { method: 'PUT', query: { device_id: id }, body: album ? { context_uri: album, offset: { uri: currentUri } } : { uris: runUris }, once: true });
 }
 
 const remote = (path, query, method = 'PUT') => call(path, { method, query: { ...query, device_id: chosenDevice()?.id } }).catch((e) => emit({ type: 'error', message: 'Spotify: ' + e.message }));
@@ -611,7 +654,7 @@ export function pause(now = false) {
 }
 export function resume() {
   wantPaused = false;
-  if (held) { const h = held; held = null; return play(h.uris, h.volume).catch((e) => emit({ type: 'error', message: e.message })); }
+  if (held) { const h = held; held = null; return play(h.uris, h.volume, h.albumId).catch((e) => emit({ type: 'error', message: e.message })); }
   return mode === 'connect' ? remote('/me/player/play') : sdkPlayer?.resume();
 }
 export function seek(sec) { return mode === 'connect' ? remote('/me/player/seek', { position_ms: Math.round(sec * 1000) }) : sdkPlayer?.seek(Math.round(sec * 1000)); }
