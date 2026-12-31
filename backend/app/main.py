@@ -18,7 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import access, backup, changelog, config, credits, db, duplicates, folders, loudness, lyrics, musicbrainz, playlists, releases, scanner, spotifyquelle, stats, tagwrite, verbindungen
+from . import access, backup, changelog, config, credits, db, duplicates, folders, loudness, lyrics, mblokal, musicbrainz, playlists, releases, scanner, spotifyquelle, stats, tagwrite, verbindungen
 from .body import json_body, raw_body
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -91,6 +91,7 @@ def startup() -> None:
         threading.Thread(target=_scan_loop, daemon=True, name="scan").start()
     if os.environ.get("BB_NO_PREFETCH") != "1":
         threading.Thread(target=musicbrainz.prefetch_loop, daemon=True, name="mb-prefetch").start()
+        threading.Thread(target=mblokal.loop, daemon=True, name="mb-kopie").start()
         threading.Thread(target=credits.loop, daemon=True, name="mb-credits").start()
         threading.Thread(target=releases.loop, daemon=True, name="mb-neu").start()
     threading.Thread(target=spotifyquelle.loop, args=(_cover_bytes,), daemon=True, name="spotify-quelle").start()
@@ -400,12 +401,17 @@ def info_album(artist: str, title: str):
 def connections():
     """Seite „Verbindungen“: Antwortzeiten, Sperren und Vorladen auf einen Blick."""
     return {**verbindungen.overview(), "prefetch": musicbrainz.prefetch_state, "refetch": musicbrainz.refetch_state,
-            "incomplete": len(musicbrainz.incomplete_albums())}
+            "incomplete": len(musicbrainz.incomplete_albums()), "copy": mblokal.state()}
 
 
 @app.post("/api/verbindungen/melden")
 def connections_report(body: dict = Depends(json_body)):
     return {"ok": True, "count": verbindungen.report(body)}
+
+
+@app.post("/api/verbindungen/kopie")
+def connections_copy():
+    return {"ok": True, "started": mblokal.start()}
 
 
 @app.post("/api/verbindungen/alben")

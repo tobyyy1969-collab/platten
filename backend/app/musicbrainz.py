@@ -10,6 +10,7 @@ import difflib
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -20,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from . import db, verbindungen
+from . import db, mblokal, verbindungen
 from .scanner import norm
 
 log = logging.getLogger("bulldogbeats.mb")
@@ -148,7 +149,8 @@ def _mb(path: str, **params):
         # Ohne die Reihe zu blockieren: andere Anfragen laufen in dieser Zeit weiter.
         if deadline is not None and time.monotonic() + pause >= deadline:
             raise TimeoutError("MusicBrainz verlangt eine längere Pause")
-        time.sleep(pause + (min(3, 0.5 * attempt) if bg else 0))
+        # Etwas Zufall, damit Wiederholungen nicht immer wieder denselben überlasteten Moment treffen
+        time.sleep(pause + random.random() * (1.5 if bg else 0.6) + (min(3, 0.5 * attempt) if bg else 0))
 
 
 # ---------------------------------------------------------------- Zwischenspeicher
@@ -235,7 +237,18 @@ def _build_and_store(key: str, build, r, force: bool = False):
 
 # ---------------------------------------------------------------- Interpret
 
+def _local_artist(name: str, titles: list[str]) -> dict | None:
+    """Interpret aus der eigenen Kopie, mit allen Angaben. Bei gleichen Namen zählt, wessen Alben zur Sammlung passen."""
+    cands = mblokal.artists(name)
+    want = {norm(t) for t in titles or []}
+    if len(cands) < 2 or not want:
+        return cands[0] if cands else None
+    return max(cands, key=lambda c: sum(norm(g["title"]) in want for g in mblokal.groups(c["id"])))
+
+
 def _pick_artist(name: str, titles: list[str]) -> dict | None:
+    if a := _local_artist(name, titles):
+        return a
     res = _mb("artist", query=f'artist:"{name}"', limit=8)
     cands = [a for a in res.get("artists", []) if norm(a.get("name")) == norm(name)
              or any(norm(x.get("name")) == norm(name) for x in a.get("aliases") or [])]
@@ -330,8 +343,9 @@ def _similar(mbid: str) -> list[dict]:
 
 
 def _discography(mbid: str) -> list[dict]:
-    groups, offset = [], 0
-    while True:
+    own = mblokal.groups(mbid)
+    groups, offset = [g for g in own if g.get("primary-type") == "Album"], 0
+    while not own:
         d = _mb("release-group", artist=mbid, type="album", limit=100, offset=offset)
         part = d.get("release-groups", [])
         groups += part
@@ -353,7 +367,7 @@ def artist(name: str, titles: list[str] | None = None) -> dict:
         a = _pick_artist(name, titles or [])
         if not a:
             return {"found": False}
-        full = _mb(f"artist/{a['id']}", inc="url-rels genres")
+        full = a if "relations" in a else _mb(f"artist/{a['id']}", inc="url-rels genres")
         # Wikipedia, ListenBrainz und MusicBrainz sind verschiedene Server: gleichzeitig fragen
         with ThreadPoolExecutor(3, thread_name_prefix="mb-teil" if _background() else "seite-teil") as pool:
             jobs = {"bio": pool.submit(_bio, full.get("relations")), "similar": pool.submit(_similar, a["id"]),
@@ -537,6 +551,10 @@ def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool
     andere Schreibweisen, Füllwörter, Interpret im Titel, CD-Nummern, kleine Tippfehler.
     Gibt (Treffer, ungefähr) zurück."""
     various = norm(artist_name) in ("verschiedene interpreten", "various artists", "")
+    if mblokal.ready():
+        g, fuzzy = _find_local(artist_name, title, various)
+        if g:
+            return g, fuzzy
     art = "" if various else f" AND artist:{_q(artist_name)}"
     res = _mb("release-group", query=f"releasegroup:{_q(title)}" + art, limit=10).get("release-groups", [])
     nt = norm(title)
@@ -560,8 +578,7 @@ def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool
         fuzzy = " ".join(t + "~" if len(t) >= 4 and not t.isdigit() else t for t in local)
         names = " ".join(t + "~" if len(t) >= 4 else t for t in _artist_tokens(artist_name))
         queries.append(f"releasegroup:({fuzzy}) AND artist:({names})")
-    need = 0.8 if various else 0.65
-    best, best_key, failed = None, None, None
+    failed = None
     for q in queries:
         try:
             for g in _mb("release-group", query=q, limit=40).get("release-groups", []):
@@ -571,21 +588,7 @@ def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool
             code = getattr(getattr(e, "response", None), "status_code", 0)
             if not 400 <= code < 500 or code == 429:
                 failed = e
-        for g in seen.values():
-            if not various and not _artist_ok(g, artist_name):
-                continue
-            sc = _best_score(title, g.get("title"), "" if various else artist_name)
-            if various and len(local) < 2 and sc < 1:
-                continue
-            if sc < need:
-                continue
-            raw = difflib.SequenceMatcher(None, nt, norm(g.get("title"))).ratio()
-            # Name des Interpreten nur halb im Titel ("The Best of Barry") zählt weniger als ganz oder gar nicht
-            at = _artist_tokens(artist_name)
-            half = 0 < len(at & set(norm(g.get("title")).split())) < len(at)
-            key = (round(sc, 2), not half, g.get("primary-type") == "Album", len(g.get("releases") or []), raw)
-            if best_key is None or key > best_key:
-                best, best_key = g, key
+        best = _best_group(seen.values(), artist_name, title, various)
         if best is not None:
             return best, True
     if failed:  # nicht als „nicht gefunden“ merken, wenn die Suche gar nicht zu Ende kam
@@ -593,9 +596,57 @@ def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool
     return None, False
 
 
+def _find_local(artist_name: str, title: str, various: bool) -> tuple[dict | None, bool]:
+    """Dieselbe Suche in der eigenen Kopie. Ohne Treffer fragt der Aufrufer musicbrainz.org (z. B. ganz neue Alben)."""
+    nt = norm(title)
+    if various:
+        # Gleichnamige Alben einzelner Interpreten nur nehmen, wenn es keinen Sampler gibt
+        groups = mblokal.titled(title)
+        hits = [g for g in groups if any(c["artist"]["id"] == mblokal.VARIOUS for c in g["artist-credit"])]
+        cands = [] if hits else mblokal.samplers([t for t in _title_tokens(title) if t in nt.split()])
+    else:
+        cands = [g for a in mblokal.artists(artist_name) for g in mblokal.groups(a["id"])]
+        hits = [g for g in cands if norm(g["title"]) == nt]
+    if hits:
+        hits.sort(key=lambda g: (g.get("primary-type") != "Album", bool(g.get("secondary-types")) and not various, g.get("first-release-date") or "9999"))
+        return hits[0], False
+    best = _best_group(cands, artist_name, title, various, check=False) if _title_tokens(title, "" if various else artist_name) else None
+    return best, best is not None
+
+
+def _best_group(groups, artist_name: str, title: str, various: bool, check: bool = True) -> dict | None:
+    """Das Album, dessen Titel dem gesuchten am ähnlichsten ist, sofern es ähnlich genug ist."""
+    local, nt = _title_tokens(title, "" if various else artist_name), norm(title)
+    need = 0.8 if various else 0.65
+    best, best_key = None, None
+    for g in groups:
+        if check and not various and not _artist_ok(g, artist_name):
+            continue
+        sc = _best_score(title, g.get("title"), "" if various else artist_name)
+        if various and len(local) < 2 and sc < 1:
+            continue
+        if sc < need:
+            continue
+        raw = difflib.SequenceMatcher(None, nt, norm(g.get("title"))).ratio()
+        # Name des Interpreten nur halb im Titel ("The Best of Barry") zählt weniger als ganz oder gar nicht
+        at = _artist_tokens(artist_name)
+        half = 0 < len(at & set(norm(g.get("title")).split())) < len(at)
+        key = (round(sc, 2), not half, g.get("primary-type") == "Album", len(g.get("releases") or []), raw)
+        if best_key is None or key > best_key:
+            best, best_key = g, key
+    return best
+
+
 def album(artist_name: str, title: str, force: bool = False) -> dict:
     def build():
-        g, fuzzy = _find_release_group(artist_name, title)
+        # Steht die Nummer des Albums schon fest und fehlen nur die Ausgaben, spart das die Suche
+        r = db.connect().execute("SELECT data FROM mb_cache WHERE key=?", (key,)).fetchone()
+        old = json.loads(r[0]) if r else {}
+        if old.get("found") and old.get("id") and _gaps(old):
+            g, fuzzy = {"id": old["id"], "title": old.get("title"), "first-release-date": old.get("date"),
+                        "primary-type": old.get("type"), "secondary-types": old.get("secondary")}, old.get("fuzzy", False)
+        else:
+            g, fuzzy = _find_release_group(artist_name, title)
         if not g:
             return {"found": False}
         releases, label, partial = [], None, False

@@ -88,7 +88,9 @@ Doppelte Alben erkennt der Server an den Liedern (Titel und Länge) und am Namen
 
 Die Seite „Verbindungen“ (Pflege, am iPhone unter „Mehr“) zeigt, wie gut Spotify, MusicBrainz, Wikipedia, ListenBrainz und Tidal gerade antworten: Ampel, Antwortzeit, letzte Fehler, laufende Spotify-Sperren und die Zahl der Spotify-Anfragen nach Bereich und Gerät. Gezählt werden nur Dienst, Bereich, Ergebnis und Dauer, keine Suchbegriffe und keine Anmeldedaten. „Unvollständige Alben neu holen“ ergänzt fehlende Labels und Ausgaben im Hintergrund, ohne etwas zu löschen.
 
-Tests: `node tests/spotify.mjs`, `node tests/library.mjs`, `node tests/artist.mjs`, `python tests/mb.py`, `python tests/verbindungen.py` (die Python-Tests brauchen `backend/requirements.txt` und `httpx`).
+Eigene MusicBrainz-Kopie: Weil musicbrainz.org oft überlastet ist, holt der Server die Angaben zu Interpreten und Alben als Paket (etwa 3 GB, fertig in `data/musicbrainz.db`, nicht Teil der Sicherung) und erneuert sie alle vier Wochen. Labels und Ausgaben kommen weiter von musicbrainz.org.
+
+Tests: `node tests/spotify.mjs`, `node tests/library.mjs`, `node tests/artist.mjs`, `python tests/mb.py`, `python tests/verbindungen.py`, `python tests/mblokal.py` (die Python-Tests brauchen `backend/requirements.txt` und `httpx`).
 
 ### Mitwirkende und Fassungen
 
