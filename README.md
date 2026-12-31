@@ -84,6 +84,12 @@ Zeigt Alben ohne Cover, ohne Jahr, doppelte Alben, doppelte Titel im selben Albu
 
 Doppelte Alben erkennt der Server an den Liedern (Titel und Länge) und am Namen, in allen eingelesenen Musikordnern. Je Fassung stehen Ordner, Format, Titelzahl und Größe da. Gelöscht wird nichts; gewollte Doppelungen lassen sich ausblenden (nur App-Datenbank).
 
+### Verbindungen
+
+Die Seite „Verbindungen“ (Pflege, am iPhone unter „Mehr“) zeigt, wie gut Spotify, MusicBrainz, Wikipedia, ListenBrainz und Tidal gerade antworten: Ampel, Antwortzeit, letzte Fehler, laufende Spotify-Sperren und die Zahl der Spotify-Anfragen nach Bereich und Gerät. Gezählt werden nur Dienst, Bereich, Ergebnis und Dauer, keine Suchbegriffe und keine Anmeldedaten. „Unvollständige Alben neu holen“ ergänzt fehlende Labels und Ausgaben im Hintergrund, ohne etwas zu löschen.
+
+Tests: `node tests/spotify.mjs`, `node tests/library.mjs`, `node tests/artist.mjs`, `python tests/mb.py`, `python tests/verbindungen.py` (die Python-Tests brauchen `backend/requirements.txt` und `httpx`).
+
 ### Mitwirkende und Fassungen
 
 Albumseite, „+“ am Lied und „Über das Lied“ zeigen, wer beteiligt war (Musik, Text, Gesang, Instrumente, Produktion, Technik). Ein Klick auf einen Namen zeigt alles in der Sammlung, woran die Person mitgewirkt hat; die Seite *Mitwirkende* listet alle. Beim Lied stehen außerdem das Original und andere Fassungen. Quellen sind MusicBrainz und die Tags der Dateien (COMPOSER, LYRICIST, PRODUCER …). Der Server schlägt die ganze Sammlung nach und nach im Hintergrund nach (höchstens eine Anfrage pro Sekunde), gespeichert wird nur in der App-Datenbank.

@@ -13,13 +13,14 @@ import os
 import re
 import threading
 import time
+import weakref
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from . import db
+from . import db, verbindungen
 from .scanner import norm
 
 log = logging.getLogger("bulldogbeats.mb")
@@ -32,7 +33,7 @@ WIKIPEDIA = os.environ.get("WIKIPEDIA_URL", "https://{lang}.wikipedia.org")
 UA = "BulldogBeats/1.0"
 FRESH, RETRY = 30 * 86400, 7 * 86400
 
-_key_locks: dict[str, threading.Lock] = {}
+_key_locks = weakref.WeakValueDictionary()
 _key_locks_guard = threading.Lock()
 _refreshing: set[str] = set()
 prefetch_state = {"running": False, "done": 0, "total": 0, "last_pass": None}
@@ -48,9 +49,14 @@ _http.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_m
 
 
 def _get(url: str, params: dict | None = None, timeout: float = 15):
-    r = _http.get(url, params=params, timeout=(8, timeout))
-    r.raise_for_status()
-    return r.json()
+    start, status = time.monotonic(), 0
+    try:
+        r = _http.get(url, params=params, timeout=(8, timeout))
+        status = r.status_code
+        r.raise_for_status()
+        return r.json()
+    finally:
+        verbindungen.record_url(url, status, (time.monotonic() - start) * 1000)
 
 
 class _Pace:
@@ -100,6 +106,8 @@ class _Pace:
 
 _pace = _Pace()
 FG_LIMIT = 25  # so lange wartet eine geöffnete Seite höchstens (Sekunden)
+LOCK_WAIT = 20  # so lange wartet sie, wenn derselbe Eintrag gerade schon geholt wird
+MAX_PAUSE = 600  # länger ruht die Reihe nie, egal was die Antwort verlangt
 
 
 def _mb(path: str, **params):
@@ -111,6 +119,11 @@ def _mb(path: str, **params):
     for attempt in range(12):
         _pace.enter(bg, deadline)
         try:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("MusicBrainz ist gerade zu langsam")
+                timeout = min(timeout, remaining)
             return _get(f"{MB}/{path}", params, timeout)
         except requests.HTTPError as e:
             code = e.response.status_code
@@ -118,11 +131,12 @@ def _mb(path: str, **params):
                 raise
             head = e.response.headers
             try:
-                pause = min(30.0, float(head.get("Retry-After") or 1))
+                pause = min(MAX_PAUSE, max(1.0, float(head.get("Retry-After") or 1)))
             except ValueError:
                 pause = 1.0
-            if code in (429, 503) and head.get("X-RateLimit-Zone", "global") != "global":
-                # Wir selbst waren zu schnell: alle Anfragen kurz anhalten
+            if code == 429 or pause > 5 or (code == 503 and head.get("X-RateLimit-Zone", "global") != "global"):
+                # Wir selbst waren zu schnell oder sollen länger warten: alle Anfragen anhalten.
+                # Nicht bei "global" mit "Retry-After: 1", das schickt MusicBrainz bei jeder Überlastung mit.
                 _pace.slow_down(max(pause, 2.0))
         except (requests.ConnectionError, requests.Timeout):
             if attempt >= 2:
@@ -132,10 +146,19 @@ def _mb(path: str, **params):
             _pace.leave()
         # MusicBrainz insgesamt überlastet ("global"): trifft Anfragen zufällig, bald noch einmal versuchen.
         # Ohne die Reihe zu blockieren: andere Anfragen laufen in dieser Zeit weiter.
+        if deadline is not None and time.monotonic() + pause >= deadline:
+            raise TimeoutError("MusicBrainz verlangt eine längere Pause")
         time.sleep(pause + (min(3, 0.5 * attempt) if bg else 0))
 
 
 # ---------------------------------------------------------------- Zwischenspeicher
+
+def _ttl(data):
+    if data.get("partial"):
+        # Fehlt nur Wikipedia oder ListenBrainz, reicht ein neuer Versuch in ein paar Stunden
+        return 300 if "disco" in data.get("missing", ["disco"]) else 6 * 3600
+    return FRESH if data.get("found") else RETRY
+
 
 def _cached(key: str, build):
     """Gespeichertes Ergebnis zurückgeben oder mit `build()` neu holen (einmal je Schlüssel gleichzeitig)."""
@@ -144,32 +167,59 @@ def _cached(key: str, build):
     if r:
         data = json.loads(r[0])
         age = time.time() - r[1]
-        if age < (FRESH if data.get("found") else RETRY):
+        if age < _ttl(data):
             return data
         if not _background():
             # Veraltet: sofort den letzten Stand zeigen und im Hintergrund auffrischen
-            if key not in _refreshing:
+            with _key_locks_guard:
+                if key in _refreshing or len(_refreshing) >= 4:
+                    return data
                 _refreshing.add(key)
 
                 def refresh():
                     try:
                         _build_and_store(key, build, r)
                     finally:
-                        _refreshing.discard(key)
+                        with _key_locks_guard:
+                            _refreshing.discard(key)
                 threading.Thread(target=refresh, daemon=True, name="mb-refresh").start()
             return data
     return _build_and_store(key, build, r)
 
 
-def _build_and_store(key: str, build, r):
+PARTS = {"disco": "discography", "bio": "bio", "similar": "similar"}
+
+
+def _fill_gaps(data: dict, old: dict) -> dict:
+    """Was diesmal ausfiel, aus dem vorigen, auch unvollständigen Stand übernehmen."""
+    missing = [m for m in data.get("missing", []) if m not in PARTS or m in old.get("missing", []) or not old.get(PARTS[m])]
+    for m in data.get("missing", []):
+        if m not in missing:
+            data[PARTS[m]] = old[PARTS[m]]
+    if "missing" in data:
+        data.update(missing=missing, partial=bool(missing))
+    return data
+
+
+def _build_and_store(key: str, build, r, force: bool = False):
     with _key_locks_guard:
         lock = _key_locks.setdefault(key, threading.Lock())
-    with lock:
+    if not lock.acquire(timeout=-1 if _background() else LOCK_WAIT):
+        return json.loads(r[0]) if r else {"found": False, "error": "MusicBrainz wird bereits abgefragt. Bitte gleich erneut öffnen."}
+    try:
         r = db.connect().execute("SELECT data, fetched FROM mb_cache WHERE key=?", (key,)).fetchone()
-        if r and time.time() - r[1] < 5:
-            return json.loads(r[0])
+        if r:
+            cached = json.loads(r[0])
+            if not force and time.time() - r[1] < _ttl(cached):
+                return cached
         try:
             data = build()
+            if force and r and cached.get("found") and not data.get("found"):
+                return cached  # neu holen soll nie etwas verschlechtern
+            if data.get("partial") and r and cached.get("found"):
+                if not cached.get("partial") and not _gaps(cached):
+                    return cached
+                data = _fill_gaps(data, cached)
         except Exception as e:
             log.warning("MusicBrainz/Wikipedia für %s: %s", key, e)
             if r:
@@ -179,6 +229,8 @@ def _build_and_store(key: str, build, r):
             w.execute("INSERT OR REPLACE INTO mb_cache VALUES(?,?,?)",
                       (key, json.dumps(data, ensure_ascii=False), time.time()))
         return data
+    finally:
+        lock.release()
 
 
 # ---------------------------------------------------------------- Interpret
@@ -204,7 +256,7 @@ def _pick_artist(name: str, titles: list[str]) -> dict | None:
 
 def _wiki_titles(relations: list) -> dict:
     """Wikipedia-Artikel (de/en) über die Wikidata-Verknüpfung von MusicBrainz."""
-    out = {}
+    out, failed = {}, None
     for rel in relations or []:
         url = (rel.get("url") or {}).get("resource", "")
         if rel.get("type") == "wikidata" and "/wiki/" in url:
@@ -217,10 +269,13 @@ def _wiki_titles(relations: list) -> dict:
                         out[lang] = links[f"{lang}wiki"]["title"]
             except Exception as e:
                 log.info("Wikidata %s: %s", q, e)
+                failed = e
         elif rel.get("type") == "wikipedia":
             m = re.match(r"https?://(\w+)\.wikipedia\.org/wiki/(.+)$", url)
             if m and m.group(1) in ("de", "en"):
                 out.setdefault(m.group(1), urllib.parse.unquote(m.group(2)).replace("_", " "))
+    if failed and not out:
+        raise failed
     return out
 
 
@@ -239,26 +294,24 @@ def _wiki_intro(lang: str, title: str) -> dict | None:
 
 
 def _bio(relations: list) -> dict | None:
-    wiki = _wiki_titles(relations)
+    wiki, failed = _wiki_titles(relations), None
     for lang in ("de", "en"):
         if lang in wiki:
             try:
                 bio = _wiki_intro(lang, wiki[lang])
             except Exception as e:
                 log.info("Wikipedia %s/%s: %s", lang, wiki[lang], e)
+                failed = e
                 continue
             if bio:
                 return bio
+    if failed:
+        raise failed
     return None
 
 
 def _similar(mbid: str) -> list[dict]:
-    try:
-        d = _get(LB_SIMILAR, {"artist_mbids": mbid, "algorithm": LB_ALGO})
-    except Exception as e:
-        log.info("ListenBrainz ähnliche Interpreten: %s", e)
-        return []
-    rows = d
+    rows = _get(LB_SIMILAR, {"artist_mbids": mbid, "algorithm": LB_ALGO})
     while isinstance(rows, list) and rows and isinstance(rows[0], list):
         rows = [x for part in rows for x in part]
     if isinstance(rows, dict):
@@ -303,15 +356,22 @@ def artist(name: str, titles: list[str] | None = None) -> dict:
         full = _mb(f"artist/{a['id']}", inc="url-rels genres")
         # Wikipedia, ListenBrainz und MusicBrainz sind verschiedene Server: gleichzeitig fragen
         with ThreadPoolExecutor(3, thread_name_prefix="mb-teil" if _background() else "seite-teil") as pool:
-            f_bio, f_sim = pool.submit(_bio, full.get("relations")), pool.submit(_similar, a["id"])
-            f_disco = pool.submit(_discography, a["id"])
-            bio, similar, disco = f_bio.result(), f_sim.result(), f_disco.result()
+            jobs = {"bio": pool.submit(_bio, full.get("relations")), "similar": pool.submit(_similar, a["id"]),
+                    "disco": pool.submit(_discography, a["id"])}
+            got, missing = {"bio": None, "similar": [], "disco": []}, []
+            for part, job in jobs.items():
+                try:
+                    got[part] = job.result()
+                except Exception as e:  # ein ausgefallener Dienst soll die übrigen Angaben nicht mitreißen
+                    log.info("%s für %s: %s", part, name, e)
+                    missing.append(part)
         life = full.get("life-span") or {}
         return {"found": True, "mbid": a["id"], "name": full.get("name"), "type": full.get("type"),
                 "country": full.get("country"), "area": (full.get("area") or {}).get("name"),
                 "begin": life.get("begin"), "end": life.get("end"), "disambiguation": full.get("disambiguation"),
                 "genres": [g["name"] for g in sorted(full.get("genres") or [], key=lambda g: -g.get("count", 0))][:6],
-                "bio": bio, "similar": similar, "discography": disco}
+                "bio": got["bio"], "similar": got["similar"], "discography": got["disco"],
+                "partial": bool(missing), "missing": missing}
     return _cached("artist|" + norm(name), build)
 
 
@@ -501,13 +561,16 @@ def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool
         names = " ".join(t + "~" if len(t) >= 4 else t for t in _artist_tokens(artist_name))
         queries.append(f"releasegroup:({fuzzy}) AND artist:({names})")
     need = 0.8 if various else 0.65
-    best, best_key = None, None
+    best, best_key, failed = None, None, None
     for q in queries:
         try:
             for g in _mb("release-group", query=q, limit=40).get("release-groups", []):
                 seen.setdefault(g["id"], g)
         except Exception as e:
             log.info("MusicBrainz-Suche %s: %s", q, e)
+            code = getattr(getattr(e, "response", None), "status_code", 0)
+            if not 400 <= code < 500 or code == 429:
+                failed = e
         for g in seen.values():
             if not various and not _artist_ok(g, artist_name):
                 continue
@@ -525,25 +588,28 @@ def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool
                 best, best_key = g, key
         if best is not None:
             return best, True
+    if failed:  # nicht als „nicht gefunden“ merken, wenn die Suche gar nicht zu Ende kam
+        raise failed
     return None, False
 
 
-def album(artist_name: str, title: str) -> dict:
+def album(artist_name: str, title: str, force: bool = False) -> dict:
     def build():
         g, fuzzy = _find_release_group(artist_name, title)
         if not g:
             return {"found": False}
-        releases, label = [], None
+        releases, label, partial = [], None, False
         try:
             releases, label = _releases(g["id"])
         except Exception as e:
+            partial = True
             log.info("Label für %s: %s", title, e)
         return {"found": True, "id": g["id"], "title": g.get("title"), "date": g.get("first-release-date"),
                 "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
-                "releases": releases, "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
+                "releases": releases, "partial": partial, "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
     key = album_key(artist_name, title)
     _carry_over(key, f"album2|{norm(artist_name)}|{norm(title)}")
-    return _cached(key, build)
+    return _build_and_store(key, build, None, force=True) if force else _cached(key, build)
 
 
 def _carry_over(key: str, old: str) -> None:
@@ -562,13 +628,60 @@ def album_key(artist_name: str, title: str) -> str:
     return f"album3|{norm(artist_name)}|{norm(title)}"
 
 
+def _gaps(d: dict) -> bool:
+    """Album gefunden, aber ohne die Angaben zu den Veröffentlichungen (Ausfall oder Eintrag von früher)."""
+    return bool("release-group" in (d.get("url") or "") and (d.get("partial") or (not d.get("releases") and "partial" not in d)))
+
+
+refetch_state = {"running": False, "done": 0, "total": 0, "failed": 0, "since": 0}
+_refetch_lock = threading.Lock()
+
+
+def incomplete_albums() -> list[tuple[str, str]]:
+    con, out, seen = db.connect(), [], set()
+    data = {k: json.loads(d) for k, d in con.execute("SELECT key, data FROM mb_cache WHERE key LIKE 'album3|%'")}
+    for a, t in con.execute("SELECT artist, title FROM albums WHERE COALESCE(kind,'') != 'single'"):
+        k = album_key(a, t)
+        if k not in seen and _gaps(data.get(k) or {}):
+            seen.add(k)
+            out.append((a, t))
+    return out
+
+
+def refetch_incomplete() -> bool:
+    """Unvollständige eigene Alben in Ruhe neu holen. Alte Angaben bleiben stehen, bis die neuen da sind."""
+    with _refetch_lock:
+        if refetch_state["running"]:
+            return False
+        refetch_state.update(running=True, done=0, total=0, failed=0, since=time.time())
+
+    def run():
+        try:
+            todo = incomplete_albums()
+            refetch_state["total"] = len(todo)
+            for a, t in todo:
+                try:
+                    d = album(a, t, force=True)
+                    refetch_state["failed"] += bool(d.get("error") or _gaps(d))
+                except Exception as e:
+                    refetch_state["failed"] += 1
+                    log.info("Neu holen %s: %s", t, e)
+                refetch_state["done"] += 1
+        except Exception as e:
+            log.warning("Alben neu holen: %s", e)
+        finally:
+            refetch_state["running"] = False
+    threading.Thread(target=run, daemon=True, name="mb-alben").start()
+    return True
+
+
 # ---------------------------------------------------------------- Vorladen im Hintergrund
 
 def _fresh(key: str) -> bool:
     r = db.connect().execute("SELECT data, fetched FROM mb_cache WHERE key=?", (key,)).fetchone()
     if not r:
         return False
-    return time.time() - r[1] < (FRESH if json.loads(r[0]).get("found") else RETRY)
+    return time.time() - r[1] < _ttl(json.loads(r[0]))
 
 
 def prefetch_loop(start_delay: float = float(os.environ.get("MB_PREFETCH_DELAY", "120")), pause_hours: float = 6) -> None:
@@ -594,7 +707,8 @@ def prefetch_loop(start_delay: float = float(os.environ.get("MB_PREFETCH_DELAY",
             log.info("MusicBrainz vorladen: %d von %d Einträgen fehlen oder sind veraltet", len(todo), len(jobs))
             for k, fn in todo:
                 try:
-                    failed += bool(fn().get("error"))
+                    d = fn()
+                    failed += bool(d.get("error") or (d.get("partial") and _ttl(d) == 300))
                 except Exception as e:
                     failed += 1
                     log.info("Vorladen %s: %s", k, e)

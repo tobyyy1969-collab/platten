@@ -8,6 +8,7 @@ import { initCredits } from './credits.js';
 import { Listener } from './listen.js';
 import { createStats } from './stats.js';
 import { createReleases } from './neu.js';
+import { createConnections } from './verbindungen.js';
 import { createParty } from './party.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -232,11 +233,13 @@ function tagMark(a) {
 
 /** Gespeicherte Spotify-Alben im Hintergrund neu holen (höchstens alle 30 Minuten, außer `force`). */
 let syncing = null, syncNote = '';
-function syncSpotify(force = false) {
-  if (!spotify.isConnected() || syncing) return syncing;
+function syncSpotify(force = false, addedUri = '') {
+  if (!spotify.isConnected()) return null;
+  if (syncing) return force ? syncing.then(() => syncSpotify(true, addedUri)) : syncing;
   if (!force && Date.now() - spotify.cachedAt() < 30 * 60e3) return null;
-  syncing = spotify.savedAlbums((n, total) => { syncNote = `${nf.format(n)} von ${nf.format(total || n)}`; renderSources(); })
-    .then(() => { merge(); if (LIB_VIEWS.includes(current.view)) route(); })
+  const previous = spotify.cachedAlbums();
+  syncing = spotify.savedAlbums((n, total) => { syncNote = `${nf.format(n)} von ${nf.format(total || n)}`; renderSources(); }, addedUri)
+    .then((albums) => { if (albums === previous) return; merge(); if (LIB_VIEWS.includes(current.view)) route(); })
     .catch((e) => toast('Spotify-Bibliothek: ' + e.message))
     .finally(() => { syncing = null; syncNote = ''; renderSources(); });
   return syncing;
@@ -249,9 +252,9 @@ function spAlbum(id) {
 }
 
 /** Ein eigenes Album, das nicht in der Spotify-Bibliothek gespeichert ist, bei Spotify suchen. */
-async function findOnSpotify(a) {
+async function findOnSpotify(a, report = false) {
   const q = isVA(a.artist) ? `album:${a.title}` : `album:${a.title} artist:${a.artist}`;
-  const res = await spotify.findAlbums(q).catch(() => null);
+  const res = await spotify.findAlbums(q).catch(e => { if (report) throw e; return null; });
   const k = keyOf(a);
   const hit = (res?.albums?.items ?? []).filter(Boolean).find((s) => keyOf(spotify.toAlbum(s)) === k);
   return hit ? spotify.toAlbum(hit) : null;
@@ -291,7 +294,7 @@ async function route() {
   current = { key: r.key, view: r.view, arg: r.arg };
   if (!ALBUM_VIEWS.includes(r.view)) pick = null;
   document.body.classList.toggle('view-player', r.view === 'wiedergabe');
-  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'sicherung', 'mitwirkende', 'statistik', 'neu'];
+  const top = [...LIB_VIEWS, 'suche', 'playlists', 'offline', 'klang', 'aufraeumen', 'musikordner', 'spotifyordner', 'sicherung', 'verbindungen', 'mitwirkende', 'statistik', 'neu'];
   $('#back').hidden = top.includes(r.view) || r.view === 'wiedergabe';
   const navKey = r.view === 'person' ? 'mitwirkende' : ['album', 'interpret', 'tidal'].includes(r.view) ? null : ['playlist', 'tidalliste', 'import'].includes(r.view) ? 'playlists' : r.view === 'kat' ? `kat:${r.arg}` : r.view === 'jahre' ? 'alben' : r.view;
   if (r.view === 'kat' && !$(`.nav-link[data-nav="kat:${r.arg}"]`)) renderNavCats();
@@ -299,11 +302,11 @@ async function route() {
   const plKey = r.view === 'playlist' && $(`.nav-link.pl-item[data-nav="playlist:${CSS.escape(r.arg)}"]`) ? `playlist:${r.arg}`
     : r.view === 'playlists' && r.params.get('ordner') && $(`.nav-link.pl-folder[data-nav="plf:${CSS.escape(r.params.get('ordner'))}"]`) ? `plf:${r.params.get('ordner')}` : null;
   $$('.nav-link').forEach((a) => a.classList.toggle('active', a.dataset.nav === (plKey || navKey)));
-  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline', statistik: 'offline', neu: 'offline', sicherung: 'offline' }[r.view];
+  const tab = { alben: 'alben', kat: 'alben', solo: 'alben', sampler: 'alben', soundtracks: 'alben', interpreten: 'alben', jahre: 'alben', album: 'alben', interpret: 'alben', tidal: 'alben', suche: 'suche', playlists: 'playlists', playlist: 'playlists', tidalliste: 'playlists', import: 'playlists', offline: 'offline', klang: 'offline', aufraeumen: 'offline', musikordner: 'offline', spotifyordner: 'offline', mitwirkende: 'offline', person: 'offline', statistik: 'offline', neu: 'offline', sicherung: 'offline', verbindungen: 'offline' }[r.view];
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (r.view !== 'suche' && document.activeElement !== $('#search')) $('#search').value = '';
 
-  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson, statistik: viewStats, neu: viewReleases, sicherung: viewBackup };
+  const views = { alben: viewLibrary, kat: viewLibrary, solo: viewLibrary, sampler: viewLibrary, soundtracks: viewLibrary, interpreten: viewLibrary, jahre: viewLibrary, album: viewAlbum, interpret: viewArtist, suche: viewSearch, wiedergabe: viewPlayer, playlists: viewPlaylists, playlist: viewPlaylist, import: viewImport, offline: viewOffline, tidal: viewTidalAlbum, tidalliste: viewTidalPlaylist, tags: viewTags, klang: viewSound, aufraeumen: viewCleanup, musikordner: viewFolders, spotifyordner: viewSpotifyFolder, mitwirkende: credits.viewPeople, person: credits.viewPerson, statistik: viewStats, neu: viewReleases, sicherung: viewBackup, verbindungen: viewConnections };
   const mem = memory.get(r.key);
   try {
     await (views[r.view] || viewLibrary)(r, mem);
@@ -1074,11 +1077,13 @@ async function viewAlbum(r) {
   }
   const formats = () => FORMAT_ORDER.filter((f) => a.sources[f]);
   let src = prefs.source[a.id] && a.sources[prefs.source[a.id]] ? prefs.source[a.id] : formats()[0];
+  let spProblem = '';
   let spState = a.sources.Spotify ? 'ok' : spotify.isConnected() ? 'search' : 'off';
 
   const spotifyLine = () => {
     if (spState === 'off') return '<span class="muted">Spotify ist nicht verbunden</span>';
     if (spState === 'search') return '<span class="muted">bei Spotify: wird gesucht …</span>';
+    if (spState === 'error') return `<span class="muted">${esc(spProblem)}</span>`;
     if (spState === 'missing') return '<span class="muted">nicht bei Spotify gefunden</span>';
     if (a.inSpotifyLibrary) return '<span>bei Spotify, in deiner Spotify-Bibliothek</span>';
     return '<span>bei Spotify, noch nicht in deiner Bibliothek</span><button class="link" data-act="save">In Spotify-Bibliothek speichern</button>';
@@ -1173,7 +1178,7 @@ async function viewAlbum(r) {
         await spotify.saveAlbum(a.spotify.uri);
         a.inSpotifyLibrary = true; render();
         toast(`„${a.title}“ ist jetzt in deiner Spotify-Bibliothek.`);
-        syncSpotify(true);
+        syncSpotify(true, a.spotify.uri);
       } catch (e) { toast('Speichern bei Spotify: ' + e.message); }
     });
     markPlaying();
@@ -1190,9 +1195,9 @@ async function viewAlbum(r) {
   if (spState === 'search') {
     try {
       let sid = a.spotify?.id;
-      if (!sid) { const found = await findOnSpotify(a); if (found) { sid = found.spotify.id; a.spotify = found.spotify; } }
+      if (!sid) { const found = await findOnSpotify(a, true); if (found) { sid = found.spotify.id; a.spotify = found.spotify; } }
       if (sid) { a.sources.Spotify = (await spAlbum(sid)).trackList; spState = 'ok'; } else spState = 'missing';
-    } catch { spState = 'missing'; }
+    } catch (e) { spState = 'error'; spProblem = e.status === 429 ? e.message : 'Spotify gerade nicht erreichbar.'; }
     if (current.key === r.key) { const top = content.scrollTop; render(); content.scrollTop = top; }
   }
 }
@@ -1307,7 +1312,7 @@ async function artistInfo(name, key) {
         <a class="muted" style="font-size:12.5px" href="${esc(b.url)}" target="_blank" rel="noopener">Quelle: Wikipedia ${b.lang === 'de' ? 'Deutsch' : 'Englisch (keinen deutschen Artikel gefunden)'} ↗</a>
       </div></section>` : '';
     const t = content.querySelector('.bio-text');
-    const more = content.querySelector('[data-more]');
+    const more = content.querySelector('.bio [data-more]');
     if (t && more && t.scrollHeight > t.clientHeight + 4) {
       more.hidden = false;
       more.onclick = () => { t.classList.toggle('open'); more.textContent = t.classList.contains('open') ? 'Weniger' : 'Weiterlesen'; };
@@ -1327,9 +1332,15 @@ async function artistInfo(name, key) {
 function renderDisco() {
   const el = $('#artist-disco');
   const info = artistPage.info;
+  if (el && info?.partial && (info.missing ?? ['disco']).includes('disco') && !info.discography?.length && current.key === artistPage.key) {
+    el.innerHTML = '<p class="muted">Die Diskografie ist vorübergehend nicht verfügbar. Bitte später erneut öffnen.</p>';
+    return;
+  }
   if (!el || !info?.found || !info.discography?.length || current.key !== artistPage.key) return;
   const list = info.discography.filter((g) => artistPage.discoAll || g.kind === 'studio');
   const spKnown = Array.isArray(artistPage.sp);
+  // „fehlt überall“ nur, wenn Spotifys Liste ganz da ist; sonst könnte das Album dort noch kommen
+  const all = spKnown ? !artistPage.spOpen : !spotify.isConnected() && Array.isArray(artistPage.td);
   let nOwn = 0, nSp = 0, nMiss = 0;
   const rows = list.map((g) => {
     const own = artistPage.own.find((a) => sameTitle(a.title, g.title));
@@ -1351,14 +1362,14 @@ function renderDisco() {
       href = `#/tidal/${encodeURIComponent(tdA.tidalId)}`;
     } else {
       nMiss++;
-      status = `<span class="st miss">${spKnown || Array.isArray(artistPage.td) ? 'fehlt überall' : 'nicht in deiner Sammlung'}</span>`;
+      status = `<span class="st miss">${all ? 'fehlt überall' : spKnown ? 'bisher nicht gefunden' : 'nicht in deiner Sammlung'}</span>`;
     }
     const inner = `<span class="y">${g.year || '–'}</span><span class="t">${esc(g.title)}${g.kind !== 'studio' ? `<span class="k">${esc(g.kind)}</span>` : ''}</span><span class="s">${status}</span>`;
     return href ? `<a class="disco-row" href="${href}">${inner}</a>` : `<div class="disco-row miss">${inner}</div>`;
   }).join('');
   const what = artistPage.discoAll ? 'Alben' : 'Studioalben';
   const stream = [spKnown && 'Spotify', Array.isArray(artistPage.td) && 'Tidal'].filter(Boolean).join(' oder ');
-  const sum = [`${nOwn} hast du`, stream ? `${nSp} nur bei ${stream}` : '', `${nMiss} ${stream ? 'fehlen überall' : 'fehlen in deiner Sammlung'}`].filter(Boolean).join(', ');
+  const sum = [`${nOwn} hast du`, stream ? `${nSp} nur bei ${stream}` : '', `${nMiss} ${all ? 'fehlen überall' : spKnown ? 'bisher nicht gefunden (die Spotify-Liste ist noch nicht vollständig)' : 'fehlen in deiner Sammlung'}`].filter(Boolean).join(', ');
   el.innerHTML = `<section class="stack" style="gap:12px"><div class="row" style="justify-content:space-between;align-items:baseline;gap:12px">
       <h2 class="section">Diskografie</h2>
       <button class="link" data-disco-all>${artistPage.discoAll ? 'Nur Studioalben' : 'Auch Live-Alben und Zusammenstellungen'}</button></div>
@@ -1377,19 +1388,20 @@ async function albumMb(a) {
   if (!d) {
     el.innerHTML = '<p class="muted">MusicBrainz wird gefragt …</p>';
     d = await api.albumInfo(a.artist, a.title).catch(() => ({ found: false, error: 'nicht erreichbar' }));
-    if (d.found || !d.error) albumMbCache.set(k, d); // bei einer Störung nächstes Mal neu fragen
+    if (!d.partial && !d.error) albumMbCache.set(k, d); // bei einer Störung nächstes Mal neu fragen
   }
   const now = $('#album-mb');
-  if (!now) return;
+  if (!now || now !== el) return;
   if (!d.found) {
     const q = new URLSearchParams({ query: `${a.title} ${/^(various|verschiedene)/i.test(a.artist || '') ? '' : a.artist}`.trim(), type: 'release_group', method: 'indexed' });
-    now.innerHTML = d.error ? '' : `<p class="muted">Bei MusicBrainz nicht automatisch gefunden. <a href="https://musicbrainz.org/search?${q}" target="_blank" rel="noopener">Selbst bei MusicBrainz suchen ↗</a></p>`;
+    now.innerHTML = d.error ? '<p class="muted">MusicBrainz konnte die Albumdaten gerade nicht laden. <button class="link" data-mb-retry>Erneut versuchen</button></p>' : `<p class="muted">Bei MusicBrainz nicht automatisch gefunden. <a href="https://musicbrainz.org/search?${q}" target="_blank" rel="noopener">Selbst bei MusicBrainz suchen ↗</a></p>`;
+    now.querySelector('[data-mb-retry]')?.addEventListener('click', () => albumMb(a));
     return;
   }
   const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? new Date(d.date + 'T12:00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' }) : (d.date || '').slice(0, 4);
   const local = !a.id.includes(':');
   const applied = local && a.mb;
-  now.innerHTML = [d.fuzzy && `<p class="muted">Bei MusicBrainz gefunden als „${esc(d.title)}“</p>`, date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
+  now.innerHTML = [d.partial && '<p class="muted">MusicBrainz konnte die Ausgaben gerade nicht laden. Beim späteren Öffnen wird erneut geprüft.</p>', d.fuzzy && `<p class="muted">Bei MusicBrainz gefunden als „${esc(d.title)}“</p>`, date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
     `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`,
     local ? (applied
       ? `<p class="mb-applied">Daten von MusicBrainz sind übernommen. <button class="link" data-mb-undo>Rückgängig</button></p>`
@@ -1446,16 +1458,17 @@ async function mbDialog(a) {
 async function artistFromSpotify(name, shown, key) {
   const el = () => (current.key === key ? $('#artist-spotify') : null);
   const small = (html) => `<p class="muted" style="margin:0;font-size:13px">${html}</p>`;
-  const draw = ({ ar, albums, partial }) => {
+  const draw = ({ ar, albums, partial, at }) => {
     if (!el()) return;
-    if (!ar) { el().innerHTML = ''; return; }
+    if (!ar) { el().innerHTML = '<div data-more><button class="link">Spotify-Interpret erneut suchen</button></div>'; el().querySelector('[data-more] button').onclick = () => load({}); return; }
     const photo = content.querySelector('.artist-photo');
     if (photo && ar.image && !artistPage.spPhoto) {
       photo.querySelectorAll('img').forEach((i) => i.remove());
       photo.insertAdjacentHTML('beforeend', heroImgs(ar.image));
       artistPage.spPhoto = true;
     }
-    if (!partial) artistPage.sp = albums; // „fehlt überall“ gilt erst, wenn alle Alben da sind
+    artistPage.sp = albums;
+    artistPage.spOpen = !!partial;
     renderDisco();
     const seen = new Set(shown.map(keyOf));
     const missing = [];
@@ -1466,21 +1479,34 @@ async function artistFromSpotify(name, shown, key) {
       missing.push({ ...a, artists: a.artist, artist: a.artist.split(', ')[0] });
     }
     missing.sort((x, y) => (x.year || 0) - (y.year || 0));
-    el().innerHTML = missing.length || partial ? `<section class="stack" style="gap:14px"><h2 class="section">Bei Spotify, nicht in deiner Sammlung</h2>
+    el().innerHTML = missing.length || partial || Date.now() - (at || 0) > 30 * 864e5 ? `<section class="stack" style="gap:14px"><h2 class="section">Bei Spotify, nicht in deiner Sammlung</h2>
       <div class="grid">${missing.map((a) => albumTile(a, a.year || '')).join('')}</div><div data-more></div></section>` : '';
   };
   el().innerHTML = small('Alben bei Spotify werden geladen …');
-  try {
-    const res = await spotify.artistWithAlbums(name, (part) => { draw(part); const m = el()?.querySelector('[data-more]'); if (m) m.innerHTML = small('Weitere Alben werden geladen …'); });
-    draw(res);
-    const more = el()?.querySelector('[data-more]');
-    if (res.partial && more) more.innerHTML = small('Spotify bremst gerade. Die übrigen Alben kommen beim nächsten Öffnen der Seite.');
-  } catch (e) {
-    console.warn('Spotify-Interpret', e);
+  async function load(previous = null) {
     if (!el()) return;
-    el().innerHTML = small(`${esc(e.status === 429 ? e.message : 'Die Alben bei Spotify ließen sich gerade nicht laden.')} <button class="link" data-again>Noch einmal versuchen</button>`);
-    el().querySelector('[data-again]').onclick = () => artistFromSpotify(name, shown, key);
+    const target = previous ? el().querySelector('[data-more]') : el();
+    if (!target) return;
+    target.innerHTML = small(previous ? 'Weitere Alben werden geladen …' : 'Alben bei Spotify werden geladen …');
+    try {
+      const res = await spotify.artistWithAlbums(name, previous);
+      if (!el()) return;
+      draw(res);
+      const more = el().querySelector('[data-more]');
+      const old = Date.now() - (res.at || 0) > 30 * 864e5;
+      // Eigene Interpreten vollständig laden, damit die Lückenanzeige stimmt; bei fremden reicht die erste Seite
+      if (more && shown.length && ((res.partial && res.offset && res.offset < 100) || (old && !previous))) return load(res);
+      if (more && (res.partial || old)) {
+        more.innerHTML = `<button class="link" data-next>${res.partial && res.offset ? 'Weitere Spotify-Alben laden' : 'Spotify-Alben aktualisieren'}</button>`;
+        more.querySelector('[data-next]').onclick = () => load(res);
+      }
+    } catch (e) {
+      if (!el() || !target.isConnected) return;
+      target.innerHTML = small(`${esc(e.status === 429 ? e.message : 'Spotify-Alben gerade nicht erreichbar.')} <button class="link" data-again>Erneut versuchen</button>`);
+      target.querySelector('[data-again]').onclick = () => load(previous);
+    }
   }
+  await load();
 }
 
 /** Interpretenseite: Alben bei Tidal, die nicht in der Sammlung (und nicht bei Spotify) sind. */
@@ -3615,6 +3641,7 @@ function viewOffline() {
       <a class="box more-link" href="#/klang"><b>Klang</b><span class="muted">Lautstärkeangleich und Überblenden</span></a>
       <a class="box more-link" href="#/aufraeumen"><b>Aufräumliste</b><span class="muted">Alben ohne Cover oder Jahr, doppelte Alben, kaputte Dateien</span></a>
       <a class="box more-link" href="#/sicherung"><b>Sicherung</b><span class="muted">Meine Änderungen, nächtliche Sicherung und Cloud</span></a>
+      <a class="box more-link" href="#/verbindungen"><b>Verbindungen</b><span class="muted">Wie gut Spotify, MusicBrainz und die anderen Dienste gerade antworten</span></a>
     </div>
     <h2 class="sec">Offline</h2><div class="empty" style="text-align:left;padding:0">Hier kannst du später FLAC- und MP3-Alben aufs iPhone laden.
     FLAC wird dafür kleiner umgewandelt, damit es unterwegs weniger Platz braucht.</div>`;
@@ -3625,6 +3652,10 @@ function viewOffline() {
 
 const viewStats = createStats({ content, player, lib, keyOf, albumTile, artistCover, artistLinks, menuBtn, remember, markPlaying, loadLibrary,
   isCurrent: (key) => current.key === key });
+
+// ---------------------------------------------------------------- Verbindungen (verbindungen.js)
+
+const viewConnections = createConnections({ content, toast, isCurrent: (key) => current.key === key });
 
 // ---------------------------------------------------------------- Neuerscheinungen (neu.js)
 
@@ -4329,7 +4360,7 @@ function bindSeek(input) {
 // ---------------------------------------------------------------- Begleitspalte rechts (Dreiteilung A, Jürgen 22.12.)
 
 const npArtists = new Map();
-const npInfo = (name) => { if (!npArtists.has(name)) npArtists.set(name, api.artistInfo(name).catch(() => null)); return npArtists.get(name); };
+const npInfo = (name) => { if (!npArtists.has(name)) npArtists.set(name, api.artistInfo(name).catch(() => null).then((d) => { if (!d || d.error || d.partial) npArtists.delete(name); return d; })); return npArtists.get(name); };
 let npPref = store.get('npPanel', true);
 function npSync() {
   document.body.classList.toggle('np-on', npPref && !!player.current);
@@ -4515,7 +4546,7 @@ function spotifySourceLine() {
   if (!spotify.configured()) return '<span class="scan">Spotify · keine Client-ID eingetragen</span>';
   if (!spotify.secureOk()) return '<span class="scan">Spotify · nur über die https-Adresse</span>';
   if (!spotify.isConnected()) return '<button data-sp-login>Mit Spotify verbinden</button>';
-  const n = lib.albums.filter((a) => a.formats.includes('Spotify')).length;
+  const n = syncing ? 0 : lib.albums.filter((a) => a.formats.includes('Spotify')).length;
   const who = spotify.user()?.display_name;
   return `<span>Spotify · ${syncing ? `lädt ${syncNote}` : `${nf.format(n)} Alben`}</span>${who ? `<span class="scan">angemeldet als ${esc(who)}</span>` : ''}
     <button data-sp-logout class="quiet">Spotify trennen</button>`;
