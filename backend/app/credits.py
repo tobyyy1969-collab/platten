@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, HTTPException
 
-from . import db, musicbrainz as mb
+from . import db, mblokal, musicbrainz as mb
 from .scanner import is_various, norm
 
 log = logging.getLogger("bulldogbeats.credits")
@@ -129,11 +129,17 @@ _TAIL = re.compile(r"\s*[\(\[][^\)\]]*\b(remaster\w*|version|edit|mix|mono|stere
 _DASH = re.compile(r"\s+[-–]\s+[^-–]*\b(remaster\w*|version|edit|mix|mono|stereo|single|radio)\b.*$", re.I)
 _FEAT = re.compile(r"\s*[\(\[]?\b(?:feat\.?|ft\.|featuring)\s.*$", re.I)
 _LIVE = re.compile(r"\blive\b", re.I)
+_JOINED = re.compile(r"\s+(?:&|und|and|x|with|mit|vs\.?)\s+|[/;,]\s*", re.I)
 
 
 def core_title(t: str | None) -> str:
     s = _FEAT.sub("", _DASH.sub("", _TAIL.sub("", t or ""))).strip()
     return s or (t or "")
+
+
+def title_key(t: str | None) -> str:
+    """Schlüssel, unter dem die eigene MusicBrainz-Kopie eine Aufnahme führt: gleich, wenn `same_song` gilt."""
+    return norm(core_title(t)).replace(" ", "")
 
 
 def same_song(a: str | None, b: str | None) -> bool:
@@ -181,7 +187,7 @@ def _release(rg: str, n: int, releases: list | None = None) -> dict:
         rid = mb.pick_release(rg, n, releases)
         if not rid:
             return {"found": False}
-        d = mb._mb(f"release/{rid}", inc=f"recordings+recording-level-rels+{RELS}".replace("+", " "), _timeout=45)
+        d = mblokal.release(rg, rid) or mb._mb(f"release/{rid}", inc=f"recordings+recording-level-rels+{RELS}".replace("+", " "), _timeout=45)
         songs = []
         for disc, m in enumerate(d.get("media") or [], 1):
             for t in m.get("tracks") or []:
@@ -199,9 +205,28 @@ def _release(rg: str, n: int, releases: list | None = None) -> dict:
 
 def _song(artist: str, title: str, duration: float | None) -> dict:
     """Ein einzelnes Lied bei MusicBrainz suchen (Sampler, Einzeltitel, Spotify-Titel)."""
+    names = list(dict.fromkeys(n for n in (_main_artist(artist), (artist or "").split(", ")[0].strip()) if n))
+    live = bool(_LIVE.search(title or ""))
+
+    def own() -> dict | None:
+        """In der eigenen Kopie suchen, nach denselben Regeln wie im Internet."""
+        for name in dict.fromkeys(names + [p.strip() for n in names for p in _JOINED.split(n) if p.strip()]):
+            cands = [((0 if gap <= 5 else 1 if gap <= 20 else 2), r["first-release-date"] or "9999", gap, r["n"])
+                     for r in mblokal.songs(name, title_key(title)) if r["live"] == live
+                     for gap in [_len_gap(duration, (r["length"] or 0) / 1000 or None)]]
+            first = None
+            for _, _, _, n in sorted(cands)[:20]:
+                song = _recording(mblokal.recording(n))
+                first = first or song
+                if song["people"] or song["works"]:
+                    return {"found": True, **song}
+            if first:
+                return {"found": True, **first}
+        return None
+
     def build():
-        names = list(dict.fromkeys(n for n in (_main_artist(artist), (artist or "").split(", ")[0].strip()) if n))
-        live = bool(_LIVE.search(title or ""))
+        if hit := own():
+            return hit
         cands = []
         for name in names:
             res = mb._mb("recording", query=f"recording:{mb._q(core_title(title))} AND artist:{mb._q(name)}", limit=40)
@@ -223,14 +248,24 @@ def _song(artist: str, title: str, duration: float | None) -> dict:
                 return {"found": True, **song}
         return {"found": True, **first} if first else {"found": False}
     bucket = round(duration / 20) if duration else 0
-    return mb._cached(f"song1|{norm(artist)}|{norm(title)}|{bucket}", build)
+    key = f"song1|{norm(artist)}|{norm(title)}|{bucket}"
+    if mblokal.full() and not mb._background() and not mb.known(key):
+        # Nicht warten: was die Kopie nicht kennt, sucht ein Hintergrund-Thread im Internet
+        hit = own()
+        if not hit:
+            mb.later(key, lambda: mb._cached(key, build))
+            return {"found": False, "pending": True, "error": PENDING}
+    return mb._cached(key, build)
+
+
+PENDING = "Nicht in deiner MusicBrainz-Kopie. BulldogBeats sucht im Hintergrund im Internet weiter."
 
 
 def work(wid: str) -> dict:
     """Alle bekannten Fassungen einer Komposition, die älteste zuerst (je Interpret eine)."""
     def build():
-        recs, total = [], 0
-        for page in range(WORK_PAGES):
+        recs, total = mblokal.versions(wid) or ([], 0)
+        for page in range(0 if recs else WORK_PAGES):
             d = mb._mb("recording", work=wid, inc="artist-credits work-rels", limit=100, offset=page * 100, _timeout=45)
             part = d.get("recordings") or []
             total = d.get("recording-count") or len(recs) + len(part)
@@ -536,7 +571,7 @@ def routes(app: FastAPI, track_out=_brief) -> None:
             t["recording"] = s["rec"]
             lines = [{"path": "", "name": n, "nkey": norm(n), "mbid": i, "grp": g, "role": r, "src": "mb"} for n, i, g, r, _ in _lines(s, [])]
             ids = [{"work": w["id"], "how": "eigen"} for w in s["works"]] + [{"work": b["id"], "how": "vorlage"} for w in s["works"] for b in w["based"]]
-        return {"groups": _grouped(lines), "recording": t["recording"], "error": error,
+        return {"groups": _grouped(lines), "recording": t["recording"], "error": error, "pending": error == PENDING,
                 "works": [w["work"] for w in ids if w["how"] == "eigen"], "based": [w["work"] for w in ids if w["how"] == "vorlage"],
                 "versions": _own_versions([w["work"] for w in ids], t, track_out)}
 

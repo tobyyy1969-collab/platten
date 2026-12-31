@@ -18,7 +18,7 @@ from . import config, db
 
 log = logging.getLogger("bulldogbeats.verbindungen")
 
-NAMES = {"spotify": "Spotify", "musicbrainz": "MusicBrainz", "wikipedia": "Wikipedia",
+NAMES = {"spotify": "Spotify", "musicbrainz": "MusicBrainz im Internet", "wikipedia": "Wikipedia",
          "listenbrainz": "ListenBrainz", "tidal": "Tidal"}
 KEEP = {"spotify": 7 * 86400}  # die übrigen Dienste einen guten Tag
 AREAS = {"player", "search", "artists", "albums", "playlists", "tracks", "me", "all", ""}

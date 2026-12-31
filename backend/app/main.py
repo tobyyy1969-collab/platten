@@ -394,7 +394,7 @@ def info_artist(name: str):
 @app.get("/api/info/album")
 def info_album(artist: str, title: str):
     """Erstveröffentlichung und Label eines Albums laut MusicBrainz."""
-    return musicbrainz.album(artist, title)
+    return musicbrainz.album_now(artist, title)
 
 
 @app.get("/api/verbindungen")

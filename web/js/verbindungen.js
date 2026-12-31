@@ -18,10 +18,10 @@ const copyBox = (c) => {
   const stand = /^\d{8}/.test(c.folder || '') ? day(Date.parse(`${c.folder.slice(0, 4)}-${c.folder.slice(4, 6)}-${c.folder.slice(6, 8)}T12:00:00`) / 1000) : '';
   return `<section class="box"><span class="kicker">Eigene MusicBrainz-Kopie</span>
     <b>${c.running ? `${esc(c.phase || 'Läuft')}${pct}` : c.ready ? 'Aktiv' : 'Noch nicht geladen'}</b>
-    ${c.ready && c.groups ? `<span class="muted">${nf.format(c.artists)} Interpreten und ${nf.format(c.groups)} Alben${stand ? `, Stand ${stand}` : ''}</span>` : ''}
+    ${c.ready && c.groups ? `<span class="muted">${nf.format(c.artists)} Interpreten, ${nf.format(c.groups)} Alben${c.full && c.recordings ? ` und ${nf.format(c.recordings)} Aufnahmen` : ''}${stand ? `, Stand ${stand}` : ''}</span>` : ''}
     ${c.error && !c.running ? `<span class="bk-warn">Letzter Versuch ging nicht: ${esc(c.error)}</span>` : ''}
-    <span class="muted">Interpreten, Diskografien und die Albumsuche kommen damit sofort vom eigenen Server. Sie erneuert sich alle vier Wochen.</span>
-    ${c.running ? '' : `<button class="btn" data-copy style="align-self:flex-start">${c.ready ? 'Jetzt erneuern' : 'Jetzt laden (etwa 3 GB)'}</button>`}</section>`;
+    <span class="muted">${c.ready && !c.full ? 'Bisher stehen darin nur Interpreten und Alben. Lieder, Mitwirkende, Label und Ausgaben kommen mit dem nächsten Laden dazu.' : 'Interpreten, Alben, Label, Ausgaben, Lieder und Mitwirkende kommen damit sofort vom eigenen Server. Nur was dort fehlt, wird im Internet gesucht.'} Sie erneuert sich alle vier Wochen.</span>
+    ${c.running ? '' : `<button class="btn" data-copy style="align-self:flex-start">${c.ready ? 'Jetzt erneuern (etwa 28 GB)' : 'Jetzt laden (etwa 28 GB)'}</button>`}</section>`;
 };
 const why = (s) => (s === 0 ? 'keine Antwort' : s === 429 ? 'zu viele Anfragen (429)' : s === 503 ? 'überlastet (503)' : `Fehler ${s}`);
 

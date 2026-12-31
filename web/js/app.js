@@ -1380,28 +1380,32 @@ function renderDisco() {
 
 /** Albumseite: Erstveröffentlichung und Label laut MusicBrainz. */
 const albumMbCache = new Map();
-async function albumMb(a) {
+async function albumMb(a, tries = 0) {
   const el = $('#album-mb');
   if (!el) return;
   const k = `${a.artist}|${a.title}`;
   let d = albumMbCache.get(k);
   if (!d) {
-    el.innerHTML = '<p class="muted">MusicBrainz wird gefragt …</p>';
+    if (!tries) el.innerHTML = '<p class="muted">MusicBrainz wird gefragt …</p>';
     d = await api.albumInfo(a.artist, a.title).catch(() => ({ found: false, error: 'nicht erreichbar' }));
-    if (!d.partial && !d.error) albumMbCache.set(k, d); // bei einer Störung nächstes Mal neu fragen
+    if (!d.partial && !d.error && !d.pending) albumMbCache.set(k, d); // bei einer Störung nächstes Mal neu fragen
   }
   const now = $('#album-mb');
   if (!now || now !== el) return;
+  // Der Server holt den Rest im Hintergrund: ein paarmal nachsehen, solange die Seite offen ist
+  const more = d.pending && tries < 8;
+  if (more) setTimeout(() => { if ($('#album-mb') === el) albumMb(a, tries + 1); }, 8000);
+  if (!d.found && more) { now.innerHTML = '<p class="muted">Nicht in deiner MusicBrainz-Kopie. Im Internet wird noch gesucht …</p>'; return; }
   if (!d.found) {
     const q = new URLSearchParams({ query: `${a.title} ${/^(various|verschiedene)/i.test(a.artist || '') ? '' : a.artist}`.trim(), type: 'release_group', method: 'indexed' });
-    now.innerHTML = d.error ? '<p class="muted">MusicBrainz konnte die Albumdaten gerade nicht laden. <button class="link" data-mb-retry>Erneut versuchen</button></p>' : `<p class="muted">Bei MusicBrainz nicht automatisch gefunden. <a href="https://musicbrainz.org/search?${q}" target="_blank" rel="noopener">Selbst bei MusicBrainz suchen ↗</a></p>`;
+    now.innerHTML = d.error || d.pending ? '<p class="muted">MusicBrainz konnte die Albumdaten gerade nicht laden. <button class="link" data-mb-retry>Erneut versuchen</button></p>' : `<p class="muted">Bei MusicBrainz nicht automatisch gefunden. <a href="https://musicbrainz.org/search?${q}" target="_blank" rel="noopener">Selbst bei MusicBrainz suchen ↗</a></p>`;
     now.querySelector('[data-mb-retry]')?.addEventListener('click', () => albumMb(a));
     return;
   }
   const date = /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') ? new Date(d.date + 'T12:00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' }) : (d.date || '').slice(0, 4);
   const local = !a.id.includes(':');
   const applied = local && a.mb;
-  now.innerHTML = [d.partial && '<p class="muted">MusicBrainz konnte die Ausgaben gerade nicht laden. Beim späteren Öffnen wird erneut geprüft.</p>', d.fuzzy && `<p class="muted">Bei MusicBrainz gefunden als „${esc(d.title)}“</p>`, date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
+  now.innerHTML = [d.partial && `<p class="muted">${more ? 'Label und Ausgaben werden noch geladen …' : 'Label und Ausgaben lassen sich gerade nicht laden. Beim nächsten Öffnen wird erneut geprüft.'}</p>`, d.fuzzy && `<p class="muted">Bei MusicBrainz gefunden als „${esc(d.title)}“</p>`, date && `<p>Erstveröffentlichung: ${esc(date)}</p>`, d.label && !a.label && `<p>Label: ${esc(d.label)}</p>`,
     `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bei MusicBrainz ansehen ↗</a>`,
     local ? (applied
       ? `<p class="mb-applied">Daten von MusicBrainz sind übernommen. <button class="link" data-mb-undo>Rückgängig</button></p>`

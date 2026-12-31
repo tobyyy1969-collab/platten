@@ -33,14 +33,17 @@ export function initCredits(app) {
   };
 
   /** Mitwirkende, Original und Fassungen eines Liedes in ein Element schreiben. */
-  async function songInto(box, t) {
+  async function songInto(box, t, tries = 0) {
     if (!box) return;
-    box.innerHTML = '<p class="muted">Mitwirkende werden nachgeschlagen …</p>';
+    if (!tries) box.innerHTML = '<p class="muted">Mitwirkende werden nachgeschlagen …</p>';
     const d = await songData(t).catch(() => ({ groups: [], versions: [], works: [], based: [], error: 'Die Mitwirkenden ließen sich gerade nicht laden.' }));
     if (!box.isConnected) return;
+    // Der Server sucht im Hintergrund weiter: ein paarmal nachsehen, solange dasselbe Lied offen ist
+    const mark = box.dataset.song = `${t.id}|${t.title}`;
+    if (d.pending && tries < 6) setTimeout(() => { if (box.isConnected && box.dataset.song === mark && box.querySelector('[data-pending]')) songInto(box, t, tries + 1); }, 10000);
     d.versions.forEach(app.remember);
     const empty = d.error || 'Zu diesem Lied sind keine Mitwirkenden bekannt.';
-    box.innerHTML = `<section class="cr-song"><h3>Mitwirkende</h3>
+    box.innerHTML = `<section class="cr-song"${d.pending ? ' data-pending' : ''}><h3>Mitwirkende</h3>
         ${d.groups.length ? `<div class="cr-groups">${groupHtml(d.groups)}</div>` : `<p class="muted">${esc(empty)}</p>`}</section>
       ${d.versions.length ? `<section class="cr-song"><h3>Andere Fassungen in deiner Sammlung</h3><div class="tracks">${d.versions.map(versionRow).join('')}</div></section>` : ''}
       ${d.works.length ? '<section class="cr-song" data-origin><h3>Original und andere Fassungen</h3><p class="muted">Das Original wird gesucht. Bei sehr bekannten Liedern dauert das einige Sekunden.</p></section>' : ''}`;

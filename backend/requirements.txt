@@ -4,3 +4,4 @@ mutagen==1.47.0
 pillow==11.0.0
 tzdata==2025.2
 requests==2.32.3
+orjson==3.10.12
