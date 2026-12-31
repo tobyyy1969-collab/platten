@@ -3,7 +3,7 @@
 // abspielen; ganze Lieder nur über den eingebetteten Tidal-Player (embed.tidal.com) und nur für Abonnenten.
 // Deshalb spielt BulldogBeats Tidal über diesen Player bzw. „In Tidal öffnen“, nicht über die eigene Warteschlange.
 
-import { shared } from './lib.js';
+import { report, shared } from './lib.js';
 
 const API = 'https://openapi.tidal.com/v2';
 const LOGIN = 'https://login.tidal.com/authorize';
@@ -122,7 +122,11 @@ async function call(path, query = {}) {
   if (!url.searchParams.has('countryCode')) url.searchParams.set('countryCode', COUNTRY);
   for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
   for (let attempt = 0; attempt < 4; attempt++) {
-    const r = await fetch(url, { headers: { Authorization: `Bearer ${await accessToken()}`, Accept: 'application/vnd.api+json' } });
+    const bearer = await accessToken();
+    const asked = Date.now();
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${bearer}`, Accept: 'application/vnd.api+json' } })
+      .catch((e) => { report('tidal', '', 0, Date.now() - asked); throw e; });
+    report('tidal', '', r.status, Date.now() - asked, ...(r.status === 429 ? ['all', parseInt(r.headers.get('Retry-After') || '2', 10)] : []));
     if (r.status === 429) {
       const wait = parseInt(r.headers.get('Retry-After') || '2', 10);
       if (wait > 30) throw Object.assign(new Error('Tidal bremst gerade, weil zu viele Anfragen kamen. Bitte später noch einmal.'), { status: 429 });

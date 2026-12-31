@@ -3,7 +3,7 @@
 // Regeln im Spotify-Entwicklermodus (Stand 2026): nur HTTPS, Suche höchstens 10 Treffer,
 // keine Sammelabfragen (/albums?ids=), Speichern über /me/library, Playlist-Inhalte über /items.
 
-import { shared, sharedGet, sharedPut } from './lib.js';
+import { report as reportConn, shared, sharedGet, sharedPut } from './lib.js';
 
 const API = 'https://api.spotify.com/v1';
 const AUTH = 'https://accounts.spotify.com';
@@ -103,15 +103,26 @@ export async function serverLogin(back) {
 }
 
 async function tokenRequest(body) {
-  const r = await fetch(`${AUTH}/api/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: clientId, ...body }),
-  });
-  const d = await r.json().catch(() => ({}));
+  const session = token;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 12000);
+  let r, d;
+  try {
+    r = await fetch(`${AUTH}/api/token`, {
+      signal: ctl.signal,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId, ...body }),
+    });
+    d = await r.json().catch(() => ({}));
+  } catch { throw Object.assign(new Error('Keine Verbindung zur Spotify-Anmeldung.'), { network: true }); }
+  finally { clearTimeout(timer); }
+  if (token !== session) throw new Error('Spotify-Anmeldung hat gewechselt.');
+  if (r.ok && (!d?.access_token || !(d.expires_in > 0))) throw new Error('Ungültige Spotify-Anmeldeantwort.');
   if (!r.ok) {
     const e = new Error(d.error_description || d.error || 'Spotify-Anmeldung fehlgeschlagen');
     e.code = d.error;
+    e.network = r.status >= 500;
     throw e;
   }
   token = { access: d.access_token, refresh: d.refresh_token || token?.refresh, expires: Date.now() + (d.expires_in - 60) * 1000 };
@@ -137,11 +148,11 @@ export async function accessToken() {
 }
 
 export function logout() {
+  librarySession++;
   token = null; profile = null; library = null;
   for (const k of Object.values(K)) ls.del(k);
   ls.del('bb.spotify.me');
-  sdkPlayer?.disconnect();
-  sdkPlayer = null; deviceId = null;
+  resetPlayer();
   emit('auth');
 }
 
@@ -187,42 +198,58 @@ export async function call(path, { method = 'GET', body, query, once = false } =
   const url = new URL(path.startsWith('http') ? path : API + path);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(k, v);
   const area = areaOf(path);
-  const control = area === 'player'; // Abspielen und Pause sollen es immer versuchen
+  // Verzögerte Steuerbefehle könnten inzwischen einen anderen Titel treffen.
+  const failFast = once || (area === 'player' && method !== 'GET');
+  let renewed = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     const hold = holdOf(area);
-    if (hold > 0 && !control) {
-      if (hold > 30000 || once) throw pauseError(hold / 1000, area);
+    if (hold > 0) {
+      if (hold > 30000 || failFast) throw pauseError(hold / 1000, area);
       await sleep(hold + Math.random() * 300);
     }
     // Nie endlos warten: eine Anfrage, die nach 20 s keine Antwort hat, wird neu gestellt.
+    let bearer;
+    try { bearer = await accessToken(); } catch (e) {
+      if (!e.network || attempt >= (method === 'GET' ? 3 : 1)) throw e;
+      await sleep(500 * (attempt + 1));
+      continue;
+    }
     count(area);
+    const asked = Date.now();
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 20000);
     let r;
     try {
       r = await fetch(url, {
         method, signal: ctl.signal,
-        headers: { Authorization: 'Bearer ' + await accessToken(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        headers: { Authorization: 'Bearer ' + bearer, ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
     } catch (err) {
       clearTimeout(timer);
+      reportConn('spotify', area, 0, Date.now() - asked);
       if (attempt === 3 || method !== 'GET') throw new Error(err.name === 'AbortError' ? 'Spotify antwortet nicht (Zeitüberschreitung).' : 'Keine Verbindung zu Spotify.');
       await sleep(500 * (attempt + 1));
       continue;
     }
     clearTimeout(timer);
-    if (r.status === 429) {
+    if (r.status !== 429) reportConn('spotify', area, r.status, Date.now() - asked);
+    else {
       // Tageskontingent aufgebraucht (seit Juli 2026 eigens gekennzeichnet) oder nur zu schnell?
       const quota = JSON.stringify(await r.json().catch(() => '')).includes('QUOTA_EXCEEDED');
-      const wait = parseInt(r.headers.get('Retry-After'), 10) || (quota ? 600 : 2 * (attempt + 1));
+      const wait = parseInt(r.headers.get('Retry-After'), 10) || (quota ? (area === 'player' ? 60 : 600) : 2 * (attempt + 1)); // ohne Angabe geschätzt, beim Abspielen kurz
       pauseFor(quota ? area : 'all', wait);
-      if (wait > 30 || once) throw pauseError(wait, area);
-      if (control) await sleep(wait * 1000);
+      reportConn('spotify', area, 429, Date.now() - asked, quota ? area : 'all', wait);
+      if (wait > 30 || failFast) throw pauseError(wait, area);
+      if (attempt === 3) throw pauseError(wait, area);
       continue;
     }
     if (r.status >= 500 && method === 'GET' && attempt < 3) { await sleep(700 * (attempt + 1)); continue; }
-    if (r.status === 401 && attempt === 0) { token.expires = 0; continue; }
+    if (r.status === 401 && !renewed && token && attempt < 3) {
+      renewed = true;
+      if (token.access === bearer) token.expires = 0;
+      continue;
+    }
     if (r.status === 204 || r.status === 202) return null;
     const d = await r.json().catch(() => null);
     if (!r.ok) {
@@ -293,13 +320,14 @@ export function toTrack(t, album) {
 }
 
 // ---------------------------------------------------------------- Bibliothek
+let librarySession = 0;
 let library = null; // { at, albums, total }: auch dann da, wenn der Browser-Speicher voll ist
 const cachedLibrary = () => (library ??= ls.get(K.albums));
 export const cachedAlbums = () => cachedLibrary()?.albums ?? [];
 export const cachedAt = () => cachedLibrary()?.at ?? 0;
 
 /** Die übrigen Seiten einer Liste, mehrere gleichzeitig statt nacheinander. `page` ist die erste Seite. */
-async function restPages(page, { max = Infinity, onPage } = {}) {
+async function restPages(page, { max = Infinity, onPage, workers = 4 } = {}) {
   if (!page?.next) return [];
   const first = new URL(page.next);
   const limit = +first.searchParams.get('limit') || page.items?.length;
@@ -314,26 +342,59 @@ async function restPages(page, { max = Infinity, onPage } = {}) {
     return out;
   }
   const parts = new Array(urls.length);
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(4, urls.length) }, async () => {
-    while (i < urls.length) { const k = i++; const d = await call(urls[k]); parts[k] = d?.items ?? []; onPage?.(d); }
+  let i = 0, stopped = false;
+  await Promise.all(Array.from({ length: Math.min(workers, urls.length) }, async () => {
+    try {
+      while (!stopped && i < urls.length) {
+        const k = i++;
+        const d = await call(urls[k]);
+        if (stopped) return;
+        onPage?.(d);
+        parts[k] = d?.items ?? [];
+      }
+    } catch (e) { stopped = true; throw e; }
   }));
   return parts.flat();
 }
 
-export async function savedAlbums(onProgress) {
+export async function savedAlbums(onProgress, addedUri = '') {
+  const session = librarySession;
   const d = await call('/me/albums', { query: { limit: 50, offset: 0, market: 'from_token' } });
+  const check = (page) => {
+    if (session !== librarySession) throw new Error('Spotify-Anmeldung hat gewechselt.');
+    if (!Array.isArray(page?.items) || !Number.isInteger(d?.total)) throw new Error('Spotify hat keine gültige Albumliste geliefert.');
+  };
+  check(d);
   const conv = (items) => items.filter((it) => it?.album).map((it) => toAlbum(it.album, it.added_at));
-  const head = conv(d.items ?? []);
+  const head = conv(d.items);
   const old = cachedLibrary();
-  // Neueste zuerst: gleiche Anzahl und gleiche erste Seite heißt, es hat sich nichts geändert
-  if (old?.total != null && old.total === d.total && head.every((a, i) => old.albums[i]?.id === a.id && old.albums[i]?.added === a.added)) {
-    library = { ...old, at: Date.now() };
+  const matches = (a, i) => old.albums[i]?.id === a.id && old.albums[i]?.added === a.added;
+  const complete = old && old.total === old.albums.length && head.length === Math.min(50, d.total);
+  const now = Date.now();
+  if (old && !addedUri && old.total === d.total && d.items.length === Math.min(50, d.total) && head.every(matches)) {
+    // Gleiche Liste: weder mehrere MB schreiben noch die Ansicht neu aufbauen.
+    library = { ...old, at: now };
+    return library.albums;
+  }
+  // Nur nach eigenem Speichern, mit bekannter URI und exakt verschobenem Seitenanfang.
+  // Nach sieben Tagen beim nächsten Hinzufügen wieder alle Seiten prüfen.
+  if (complete && addedUri && old.total >= 50 && d.total === old.total + 1 &&
+      now - old.fullAt < 7 * 86400e3 && head[0].spotify.uri === addedUri &&
+      !old.albums.some(a => a.id === head[0].id) && head.slice(1).every(matches)) {
+    library = { ...old, at: now, albums: [...head, ...old.albums.slice(49)], total: d.total };
   } else {
-    let n = d.items?.length ?? 0;
+    let n = d.items.length;
     onProgress?.(n, d.total);
-    const rest = await restPages(d, { onPage: (p) => { n += p?.items?.length ?? 0; onProgress?.(n, d.total); } });
-    library = { at: Date.now(), albums: [...head, ...conv(rest)], total: d.total };
+    const rest = await restPages(d, { workers: 2, onPage: (page) => {
+      check(page);
+      n += page.items.length;
+      onProgress?.(n, d.total);
+    } });
+    check(d);
+    // Kleine Abweichungen kommen vor (Spotify zählt entfernte Alben mit, nennt eins doppelt): kein Grund, nichts zu zeigen
+    if (d.total - n >= 50) throw new Error('Spotify hat nicht alle Seiten geliefert.');
+    const albums = [...new Map([...head, ...conv(rest)].map((a) => [a.id, a])).values()];
+    library = { at: now, fullAt: now, albums, total: d.total };
   }
   ls.set(K.albums, library);
   return library.albums;
@@ -491,38 +552,86 @@ let viaAlbumUntil = 0, inAlbum = false, seen = false;
 let kicked = false; // Browser-Player: neuer Titel einmal angestoßen (gegen stummes Abspielen, Jürgen 22.12.)
 
 function loadSdk() {
+  if (window.Spotify?.Player) return Promise.resolve();
   sdkReady ??= new Promise((resolve, reject) => {
-    window.onSpotifyWebPlaybackSDKReady = resolve;
-    const s = document.createElement('script');
-    s.src = 'https://sdk.scdn.co/spotify-player.js';
-    s.onerror = () => reject(new Error('Der Spotify-Player konnte nicht geladen werden.'));
-    document.head.appendChild(s);
-  });
+    const script = document.createElement('script');
+    const fail = () => {
+      clearTimeout(timer);
+      script.remove();
+      reject(new Error('Der Spotify-Player konnte nicht geladen werden.'));
+    };
+    const timer = setTimeout(fail, 15000);
+    window.onSpotifyWebPlaybackSDKReady = () => { clearTimeout(timer); resolve(); };
+    script.src = 'https://sdk.scdn.co/spotify-player.js';
+    script.onerror = fail;
+    document.head.appendChild(script);
+  }).finally(() => { sdkReady = null; });
   return sdkReady;
+}
+
+let connecting = null;
+function resetPlayer() {
+  const old = sdkPlayer;
+  sdkPlayer = null;
+  deviceId = null;
+  lastState = null;
+  old?.disconnect();
 }
 
 export async function ensurePlayer(volume = 1) {
   if (mode !== 'browser') return null;
+  if (connecting) return connecting;
   if (deviceId) return deviceId;
+  connecting = connectPlayer(volume).finally(() => { connecting = null; });
+  return connecting;
+}
+
+async function connectPlayer(volume) {
   await loadSdk();
-  if (!sdkPlayer) {
-    sdkPlayer = new window.Spotify.Player({ name: 'BulldogBeats', getOAuthToken: (cb) => accessToken().then(cb).catch(() => {}), volume });
-    sdkPlayer.addListener('player_state_changed', onSdkState);
-    sdkPlayer.addListener('initialization_error', ({ message }) => {
-      mode = 'connect';
-      emit({ type: 'error', message: `Dieser Browser kann Spotify nicht selbst abspielen, BulldogBeats steuert stattdessen deine Spotify-App. (${message})` });
-    });
-    sdkPlayer.addListener('authentication_error', ({ message }) => emit({ type: 'error', message: 'Spotify-Anmeldung: ' + message }));
-    sdkPlayer.addListener('account_error', () => emit({ type: 'error', message: 'Für die Wiedergabe ist Spotify Premium nötig.' }));
-    sdkPlayer.addListener('playback_error', ({ message }) => emit({ type: 'error', message: 'Spotify: ' + message }));
-    sdkPlayer.addListener('not_ready', ({ device_id }) => { if (device_id === deviceId) deviceId = null; });
-  }
+  if (!token) throw new Error('Nicht mit Spotify verbunden');
+  resetPlayer();
+  let timer, fail, readyId;
   const ready = new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error('Der Spotify-Player antwortet nicht.')), 15000);
-    sdkPlayer.addListener('ready', ({ device_id }) => { clearTimeout(t); deviceId = device_id; resolve(device_id); });
+    fail = reject;
+    readyId = resolve;
   });
-  if (!(await sdkPlayer.connect())) throw new Error('Der Spotify-Player konnte sich nicht verbinden.');
-  return ready;
+  const player = new window.Spotify.Player({
+    name: 'BulldogBeats', volume,
+    getOAuthToken: (cb) => accessToken().then(cb).catch(e => report(e.message)),
+  });
+  sdkPlayer = player;
+  function report(message) {
+    if (player !== sdkPlayer) return;
+    deviceId = null;
+    fail(new Error(message));
+    emit({ type: 'error', message });
+  }
+  const listen = (event, fn) => player.addListener(event, data => {
+    if (player === sdkPlayer) fn(data);
+  });
+  listen('player_state_changed', onSdkState);
+  listen('initialization_error', ({ message }) => {
+    mode = 'connect';
+    report(`Dieser Browser kann Spotify nicht selbst abspielen, BulldogBeats steuert stattdessen deine Spotify-App. (${message})`);
+  });
+  listen('authentication_error', ({ message }) => {
+    if (token) token.expires = 0;
+    report('Spotify-Anmeldung: ' + message);
+  });
+  listen('account_error', () => report('Für die Wiedergabe ist Spotify Premium nötig.'));
+  listen('playback_error', ({ message }) => emit({ type: 'error', message: 'Spotify: ' + message }));
+  listen('not_ready', ({ device_id }) => { if (device_id === deviceId) deviceId = null; });
+  listen('ready', ({ device_id }) => { deviceId = device_id; readyId(device_id); });
+  try {
+    timer = setTimeout(() => fail(new Error('Der Spotify-Player antwortet nicht.')), 15000);
+    Promise.resolve().then(() => player.connect()).then(ok => {
+      if (!ok) fail(new Error('Der Spotify-Player konnte sich nicht verbinden.'));
+    }).catch(fail);
+    return await ready;
+  } catch (e) {
+    if (player === sdkPlayer) resetPlayer();
+    throw e;
+  } finally { clearTimeout(timer); }
 }
 
 /** Direkt aus einem Klick heraus aufrufen (Autoplay-Regeln der Browser). */
@@ -608,7 +717,7 @@ const isRestricted = (e) => e.status === 403 && /restriction/i.test(`${e.message
 async function start(uris, volume, wanted, albumId) {
   const album = /^sp:[A-Za-z0-9]+$/.test(albumId || '') ? `spotify:album:${albumId.slice(3)}` : '';
   let useAlbum = !!album && Date.now() < viaAlbumUntil;
-  let refused = 0;
+  let refused = 0, reconnected = false;
   for (let attempt = 0; wanted(); attempt++) {
     if (wantPaused) { held = { uris, volume, albumId }; return; }
     try {
@@ -623,12 +732,17 @@ async function start(uris, volume, wanted, albumId) {
         if (why.unplayable || !wanted()) throw why; // liegt am Lied: neu anmelden hilft nicht
         if (refused <= 2 && mode === 'browser') { // Spotify-Player neu anmelden, dann noch einmal
           refused = 2; useAlbum = false; viaAlbumUntil = 0;
-          sdkPlayer?.disconnect(); deviceId = null; lastState = null;
+          resetPlayer();
           continue;
         }
         throw why;
       }
-      if (e.status === 404 && mode === 'connect' && deviceSeen) { deviceSeen = 0; continue; } // Gerät ist weg: neu suchen
+      if (e.status === 404 && mode === 'browser' && !reconnected && wanted()) {
+        reconnected = true;
+        resetPlayer();
+        continue;
+      }
+      if (e.status === 404 && mode === 'connect' && deviceSeen && attempt < 3) { deviceSeen = 0; continue; } // Gerät ist weg: neu suchen
       if (e.status === 429 && e.wait > 30 && mode === 'browser' && !macOff) continue; // die Spotify-App übernimmt
       if (e.status !== 429 || e.wait > 30 || attempt >= 3) throw e;
       if (wanted()) emit({ type: 'error', message: `Spotify bremst kurz. Das Lied startet in ${Math.ceil(e.wait)} Sekunden.` });
@@ -823,59 +937,47 @@ export async function position() {
 /** Interpreten bei Spotify über den Namen finden (genauer Treffer, sonst null). */
 const artistRuns = new Map();
 const fullAt = 30 * 864e5;
-/** Interpret und seine Alben bei Spotify. Einmal Geholtes bleibt auf dem Server und erscheint immer sofort; ist es
- *  älter als 30 Tage oder unvollständig, wird es im Hintergrund erneuert. Beim ersten Mal meldet onPart(…) schon die
- *  ersten Alben. Bremst Spotify, wird nicht gewartet: Dann kommt das, was da ist, sonst ein Fehler (Jürgen 30.12.). */
-export async function artistWithAlbums(name, onPart) {
+/** Interpret und seine Alben bei Spotify, je Aufruf höchstens eine Seite. Ohne `previous` kommt der gemerkte Stand (auf
+ *  dem Server) oder die erste Seite; mit `previous` die nächste Seite bzw. bei alten Listen neue Alben dazu. Bekannte
+ *  Alben gehen dabei nie verloren. Gemerkt wird nur der Offset, keine fremde URL für angemeldete Aufrufe. */
+export async function artistWithAlbums(name, previous = null) {
   const key = 'sp:artist:' + norm(name);
-  const saved = await sharedGet(key, 3650);
-  if (saved) {
-    if (Date.now() - (saved.at || 0) > fullAt) artistLive(key, name, saved).catch(() => {});
-    return saved;
-  }
-  return artistLive(key, name, null, onPart);
-}
-
-function artistLive(key, name, saved, onPart) {
-  if (!artistRuns.has(key)) {
-    const run = { parts: new Set(), last: null };
-    run.p = (async () => {
-      const pics = saved ? null : await sharedGet('sp:pics:' + norm(name), 30);
-      const ar = saved?.ar || pics?.ar || await artistByName(name, true);
-      const out = { ar, albums: [], at: Date.now() };
-      if (ar) {
-        const query = { include_groups: 'album,compilation', limit: 10, market: 'from_token' };
-        try {
-          let d;
-          try { d = await call(`/artists/${ar.id}/albums`, { query, once: true }); } catch (e) {
-            if (e.status !== 429 || saved) throw e;
-            // Interpretenalben gesperrt: wenigstens die Treffer der Albumsuche zeigen (eigener Bereich)
-            const f = await call('/search', { query: { q: `artist:"${name}"`, type: 'album', limit: 10, market: 'from_token' }, once: true });
-            d = { items: (f?.albums?.items ?? []).filter((x) => x?.artists?.some((y) => y.id === ar.id)) };
-            out.partial = true;
-            out.at = 0;
-          }
-          for (;;) {
-            out.albums.push(...(d?.items ?? []).filter(Boolean).map((a) => toAlbum(a)));
-            if (!d?.next || out.albums.length >= 100) break;
-            run.last = { ...out, partial: true };
-            run.parts.forEach((fn) => fn(run.last));
-            d = await call(d.next, { once: true }); // nacheinander, ohne Schwall
-          }
-        } catch (e) {
-          if (saved || !out.albums.length) throw e;
-          out.partial = true; // beim nächsten Öffnen wird der Rest geholt
-          out.at = 0;
-        }
+  if (artistRuns.has(key)) return artistRuns.get(key);
+  const run = (async () => {
+    const saved = previous || await sharedGet(key, 3650);
+    if (!previous && saved) return saved;
+    const pics = saved ? null : await sharedGet('sp:pics:' + norm(name), 30);
+    const ar = saved?.ar || pics?.ar || await artistByName(name, true);
+    const out = { ar, albums: [], at: Date.now() };
+    if (ar) {
+      const known = saved?.albums ?? [];
+      const offset = saved?.partial && Number.isSafeInteger(saved.offset) && saved.offset > 0 &&
+        Date.now() - saved.at < fullAt ? saved.offset : 0;
+      const query = { include_groups: 'album,compilation', limit: 10, offset, market: 'from_token' };
+      let d;
+      try { d = await call(`/artists/${encodeURIComponent(ar.id)}/albums`, { query, once: true }); } catch (e) {
+        if (e.status !== 429 || saved) throw e;
+        // Interpretenalben gesperrt: wenigstens die Treffer der Albumsuche zeigen (eigener Bereich)
+        const f = await call('/search', { query: { q: `artist:"${name}"`, type: 'album', limit: 10, market: 'from_token' }, once: true });
+        out.albums = (f?.albums?.items ?? []).filter((x) => x?.artists?.some((y) => y.id === ar.id)).map((a) => toAlbum(a));
+        if (!out.albums.length) throw e;
+        Object.assign(out, { partial: true, at: 0 });
+        sharedPut(key, out);
+        return out;
       }
-      sharedPut(key, out);
-      return out;
-    })().finally(() => artistRuns.delete(key));
-    artistRuns.set(key, run);
-  }
-  const run = artistRuns.get(key);
-  if (onPart) { run.parts.add(onPart); if (run.last) onPart(run.last); }
-  return run.p;
+      if (!Array.isArray(d?.items) || (d.next && !d.items.length))
+        throw new Error('Spotify hat keine gültige Albumliste geliefert.');
+      const page = d.items.filter(Boolean).map((a) => toAlbum(a));
+      out.albums = [...new Map([...known, ...page].map((a) => [a.id, a])).values()];
+      // War die Liste schon vollständig, genügt die neueste Seite, um neue Alben zu ergänzen
+      out.partial = Boolean(d.next) && !(known.length && !saved.partial);
+      if (out.partial) out.offset = offset + d.items.length;
+    }
+    sharedPut(key, out);
+    return out;
+  })();
+  artistRuns.set(key, run);
+  try { return await run; } finally { artistRuns.delete(key); }
 }
 
 /** Foto und einige Alben für die Bildershow: höchstens 2 Anfragen statt der ganzen Diskografie (bis zu 11). */

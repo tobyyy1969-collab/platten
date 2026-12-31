@@ -122,6 +122,9 @@ def _db_copy(dst: Path) -> None:
         src.backup(out)  # SQLite-Backup-Funktion: konsistent, auch während geschrieben wird
         # Spotify-/Tidal-Zwischenspeicher holt sich die App selbst wieder, das spart Platz
         out.execute("DELETE FROM shared_cache")
+        # Zahlen der Seite „Verbindungen“ gelten nur für den Augenblick
+        if out.execute("SELECT 1 FROM sqlite_master WHERE name='conn_events'").fetchone():
+            out.execute("DELETE FROM conn_events")
         # Anmeldungen gehören in keine Sicherung: nach dem Wiederherstellen einmal neu „Server mit Spotify verbinden“
         out.execute("DELETE FROM meta WHERE key='spotify_server'")
         out.commit()

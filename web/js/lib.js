@@ -114,6 +114,36 @@ export const badges = (formats) => `<div class="badges">${(formats || []).map((f
 // Früher lagen diese Antworten im localStorage. Der fasst nur 5 MB: War er voll, ließen sich weder die
 // Spotify-Bibliothek noch die Anmeldung speichern, und die App fragte Spotify jede Minute von vorn ab.
 try { for (const k of Object.keys(localStorage)) if (k.startsWith('bb.sc.')) localStorage.removeItem(k); } catch { /* privat */ }
+// Seite „Verbindungen“: Anfragen an Spotify und Tidal mitzählen und gesammelt an den Server melden. Gemeldet werden
+// nur Dienst, Bereich, Ergebnis und Dauer, nie Adressen, Suchbegriffe oder Anmeldedaten.
+let conn = [], connTimer = 0;
+function deviceName() {
+  const ua = globalThis.navigator?.userAgent || '';
+  if (window.webkit?.messageHandlers?.spotifyMac) return 'Mac-App';
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+  return /Macintosh/.test(ua) ? 'Browser am Mac' : 'Browser';
+}
+export function report(service, area, status, ms, hold = null, wait = 0) {
+  conn.push({ at: Date.now(), service, area, status, ms, hold, wait });
+  if (conn.length > 400) conn.shift();
+  if (connTimer) return;
+  connTimer = setTimeout(sendReports, 15000);
+  connTimer.unref?.();
+}
+export async function sendReports(leaving = false) {
+  clearTimeout(connTimer); connTimer = 0;
+  if (!conn.length) return;
+  const batch = conn;
+  conn = [];
+  const body = JSON.stringify({ device: deviceName(), events: batch.map(({ at, ...e }) => ({ ...e, ago: Date.now() - at })) });
+  const url = '/api/verbindungen/melden';
+  if (leaving === true && navigator.sendBeacon?.(url, body)) return;
+  try { if (!(await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: timeout(10) })).ok) throw 0; }
+  catch { conn = [...batch, ...conn].slice(-400); } // Server kurz weg: beim nächsten Mal mitschicken
+}
+window.addEventListener('pagehide', () => sendReports(true));
+
 const sharedMem = new Map(); // Schlüssel → { at, v } bzw. laufende Abfrage { p }
 const SHARED_MAX = 300;
 
@@ -187,7 +217,7 @@ const artistInfos = new Map();
 async function artistInfo(name) {
   if (artistInfos.has(name)) return artistInfos.get(name);
   const d = await slow(`/api/info/artist?name=${encodeURIComponent(name)}`);
-  if (d.found) { artistInfos.set(name, d); if (artistInfos.size > 100) artistInfos.delete(artistInfos.keys().next().value); }
+  if (d.found && !d.partial) { artistInfos.set(name, d); if (artistInfos.size > 100) artistInfos.delete(artistInfos.keys().next().value); }
   return d;
 }
 

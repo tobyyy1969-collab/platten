@@ -27,7 +27,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from . import config, db
+from . import config, db, verbindungen
 
 log = logging.getLogger("bulldogbeats.playlists")
 router = APIRouter()
@@ -177,6 +177,15 @@ def _blocked_msg() -> str:
     return f"Spotify bremst gerade, weil zu viele Anfragen kamen. In etwa {max(1, round((_blocked_until - time.time()) / 60))} Minuten geht es wieder."
 
 
+def _area(url: str) -> str:
+    """Bereich einer Anfrage, wie in web/js/spotify.js (Spotify zählt je Bereich)."""
+    p = url.removeprefix(API).split("?")[0]
+    if re.match(r"/(me|users/[^/]+)/playlists", p):
+        return "playlists"
+    first = p.strip("/").split("/")[0]
+    return first if first in ("search", "artists", "albums", "playlists", "tracks") else "me"
+
+
 def sp(method: str, path: str, *, query: dict | None = None, body=None):
     """Spotify-Web-API mit der Server-Anmeldung. Wartet bei 429, versucht bei 5xx erneut."""
     url = path if path.startswith("http") else API + path
@@ -187,13 +196,21 @@ def sp(method: str, path: str, *, query: dict | None = None, body=None):
         raise SpotifyError(_blocked_msg(), 429)
     was_401 = False
     for attempt in range(5):
+        start = None
         try:
-            st, raw, hdr = _http(method, url, body=body, headers={"Authorization": "Bearer " + access_token(force=was_401)})
+            bearer = access_token(force=was_401)
+            start = time.monotonic()
+            st, raw, hdr = _http(method, url, body=body, headers={"Authorization": "Bearer " + bearer})
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            if start:
+                verbindungen.record("spotify", 0, (time.monotonic() - start) * 1000, _area(url))
             if attempt == 4:
                 raise SpotifyError(f"Keine Verbindung zu Spotify ({e}).")
             time.sleep(3)
             continue
+        ms = (time.monotonic() - start) * 1000
+        if st != 429:
+            verbindungen.record("spotify", st, ms, _area(url))
         was_401 = st == 401
         if st == 401 and attempt == 0:
             continue
@@ -203,6 +220,7 @@ def sp(method: str, path: str, *, query: dict | None = None, body=None):
                 wait = int(hdr.get("Retry-After") or (600 if quota else 3))
             except ValueError:
                 wait = 60
+            verbindungen.record("spotify", 429, ms, _area(url), _area(url) if quota else "all", wait)
             if wait > 60 or quota:
                 # Lange Sperre: nicht weiter anfragen, das verlängert sie nur
                 _blocked_until = time.time() + wait
