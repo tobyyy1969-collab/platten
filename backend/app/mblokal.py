@@ -251,8 +251,9 @@ def _fetch(folder: str, name: str, want: str) -> "config.Path":
     path = TMP / folder / f"{name}.tar.xz"
     path.parent.mkdir(parents=True, exist_ok=True)
     label = LABELS[name]
-    for attempt in range(8):
-        have = path.stat().st_size if path.exists() else 0
+    tries, bad = 0, 0
+    while True:
+        have = begin = path.stat().st_size if path.exists() else 0
         try:
             with _http.get(f"{URL}/{folder}/{path.name}", headers={"Range": f"bytes={have}-"} if have else {}, stream=True, timeout=(15, 60)) as r:
                 if r.status_code != 416:  # 416: schon vollständig
@@ -270,10 +271,12 @@ def _fetch(folder: str, name: str, want: str) -> "config.Path":
                     if have < total:
                         raise requests.ConnectionError("Verbindung abgebrochen")
         except requests.RequestException as e:
-            if attempt == 7:
+            # Stundenlange Downloads brechen öfter ab: nur Versuche ohne Fortschritt zählen
+            tries = 0 if path.exists() and path.stat().st_size - begin > 50 * 10**6 else tries + 1
+            if tries >= 8:
                 raise
             log.info("%s: %s, neuer Versuch", path.name, e)
-            time.sleep(min(300, 10 * 2 ** attempt))
+            time.sleep(min(300, 10 * 2 ** tries))
             continue
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -283,7 +286,8 @@ def _fetch(folder: str, name: str, want: str) -> "config.Path":
             return path
         path.unlink()
         log.warning("%s: Prüfsumme stimmt nicht, wird neu geholt", path.name)
-        if attempt >= 2:
+        bad += 1
+        if bad >= 3:
             break
     raise RuntimeError(f"{path.name} kam beschädigt an")
 
