@@ -256,6 +256,12 @@ h2.section::after { content: ''; display: inline-block; width: 34px; height: 3px
 .np-left .cover .ph-artist { font-size: 15px; }
 .np-title { font-family: var(--display); font-size: 30px; font-weight: var(--display-weight); letter-spacing: var(--display-track); }
 .np-controls { display: none; }
+/* Cover und Titel bleiben stehen, während der Liedtext läuft; das Cover passt sich niedrigen Fenstern an,
+   damit auch die Zeile darunter immer zu sehen ist. */
+@media (min-width: 821px) {
+  .np-left { position: sticky; top: 8px; align-self: start; margin-bottom: -40px; }
+  .np-left .cover { width: min(100%, max(160px, 100dvh - 470px)); }
+}
 .lyrics { display: flex; flex-direction: column; gap: 6px; }
 .lyrics .line { font-size: 24px; font-weight: 700; line-height: 1.35; letter-spacing: -0.4px; color: var(--lyric-dim); text-align: left; padding: 4px 0; }
 .queue-item { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto; gap: 14px; align-items: center; padding: 8px 4px; border-bottom: 1px solid var(--line-soft); text-align: left; width: 100%; }
