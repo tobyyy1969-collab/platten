@@ -71,6 +71,20 @@ assert y["label"] == "EMI" and y["releases"][0]["id"] == U(10) and y["date"] == 
 # Nicht in der Kopie: musicbrainz.org fragen
 mb._mb = Mock(return_value={"release-groups": []})
 assert find("Queen", "Ganz neues Album") == (None, False) and mb._mb.called
+# Albumseite: sofort antworten, auch wenn musicbrainz.org hängt; Label kommt nach
+gate = threading.Event()
+def langsam(i): gate.wait(10); return [{"id": "r"}], "Apple"
+mb._releases = langsam
+s = time.time(); d = mb.album_now("The Beatles", "Abbey Road")
+assert time.time() - s < 1 and d["found"] and d["pending"] and d["date"] == "1969" and mb.album_now("The Beatles", "Abbey Road")["pending"]
+gate.set()
+while mb._loading: time.sleep(.01)
+d = mb.album_now("The Beatles", "Abbey Road")
+assert d["label"] == "Apple" and "pending" not in d
+d = mb.album_now("Queen", "Noch unbekannt")
+assert not d["found"] and d["pending"]
+while mb._loading: time.sleep(.01)
+assert mb.album_now("Queen", "Noch unbekannt") == {"found": False}
 # Beschädigter neuer Stand: Fehler, die alte Kopie bleibt
 F["/LATEST"] = b"20270102-001001"
 for n in ("artist.tar.xz", "release-group.tar.xz"): F[f"/20270102-001001/{n}"] = b"kaputt"

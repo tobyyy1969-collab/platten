@@ -546,11 +546,15 @@ def _q(s: str) -> str:
     return '"' + (s or "").replace("\\", " ").replace('"', " ") + '"'
 
 
+def _is_various(name: str) -> bool:
+    return norm(name) in ("verschiedene interpreten", "various artists", "")
+
+
 def _find_release_group(artist_name: str, title: str) -> tuple[dict | None, bool]:
     """Album-Gruppe bei MusicBrainz suchen. Erst genau, dann großzügiger:
     andere Schreibweisen, Füllwörter, Interpret im Titel, CD-Nummern, kleine Tippfehler.
     Gibt (Treffer, ungefähr) zurück."""
-    various = norm(artist_name) in ("verschiedene interpreten", "various artists", "")
+    various = _is_various(artist_name)
     if mblokal.ready():
         g, fuzzy = _find_local(artist_name, title, various)
         if g:
@@ -638,6 +642,38 @@ def _best_group(groups, artist_name: str, title: str, various: bool, check: bool
     return best
 
 
+def _album_out(g: dict, fuzzy: bool, releases: list, label: str | None, partial: bool) -> dict:
+    return {"found": True, "id": g["id"], "title": g.get("title"), "date": g.get("first-release-date"),
+            "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
+            "releases": releases, "partial": partial, "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
+
+
+_loading: set[str] = set()
+
+
+def album_now(artist_name: str, title: str) -> dict:
+    """Albumangaben ohne Warten auf musicbrainz.org: sofort aus Speicher oder eigener Kopie, der Rest folgt im Hintergrund.
+    Solange noch etwas nachkommt, steht "pending" dabei."""
+    key = album_key(artist_name, title)
+    _carry_over(key, f"album2|{norm(artist_name)}|{norm(title)}")
+    if not mblokal.ready() or db.connect().execute("SELECT 1 FROM mb_cache WHERE key=?", (key,)).fetchone():
+        d = album(artist_name, title)
+        return {**d, "pending": True} if d.get("partial") else d
+    g, fuzzy = _find_local(artist_name, title, _is_various(artist_name))
+    with _key_locks_guard:
+        if key not in _loading and len(_loading) < 4:
+            _loading.add(key)
+
+            def later():
+                try:
+                    album(artist_name, title)
+                finally:
+                    with _key_locks_guard:
+                        _loading.discard(key)
+            threading.Thread(target=later, daemon=True, name="mb-album").start()
+    return {**(_album_out(g, fuzzy, [], None, True) if g else {"found": False}), "pending": True}
+
+
 def album(artist_name: str, title: str, force: bool = False) -> dict:
     def build():
         # Steht die Nummer des Albums schon fest und fehlen nur die Ausgaben, spart das die Suche
@@ -656,9 +692,7 @@ def album(artist_name: str, title: str, force: bool = False) -> dict:
         except Exception as e:
             partial = True
             log.info("Label für %s: %s", title, e)
-        return {"found": True, "id": g["id"], "title": g.get("title"), "date": g.get("first-release-date"),
-                "type": g.get("primary-type"), "secondary": g.get("secondary-types") or [], "label": label,
-                "releases": releases, "partial": partial, "fuzzy": fuzzy, "url": f"https://musicbrainz.org/release-group/{g['id']}"}
+        return _album_out(g, fuzzy, releases, label, partial)
     key = album_key(artist_name, title)
     _carry_over(key, f"album2|{norm(artist_name)}|{norm(title)}")
     return _build_and_store(key, build, None, force=True) if force else _cached(key, build)
