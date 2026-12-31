@@ -603,6 +603,8 @@ def _find_local(artist_name: str, title: str, various: bool) -> tuple[dict | Non
         # Nur Sampler: Allerweltstitel wie „Dirty Dancing“ gibt es auch von vielen einzelnen Interpreten
         hits = mblokal.titled(title)
         cands = [] if hits else mblokal.samplers([t for t in _title_tokens(title) if t in nt.split()])
+        # Ganzer Titel, nicht nur der Teil vor dem Doppelpunkt: „Dirty Dancing“ ist nicht „Dirty Dancing: Havana Nights“
+        cands = [g for g in cands if _title_score(_title_tokens(title), _title_tokens(g["title"])) >= 0.8]
     else:
         cands = [g for a in mblokal.artists(artist_name) for g in mblokal.groups(a["id"])]
         hits = [g for g in cands if norm(g["title"]) == nt]

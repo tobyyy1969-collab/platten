@@ -58,6 +58,7 @@ assert find("Queen", "A Night At The Opera (Remastered)")[0]["id"] == U(10)
 assert find("Beatles", "Abbey Roads") == (find("The Beatles", "Abbey Road")[0], True)
 assert find("Verschiedene Interpreten", "Bravo Hits 12")[0]["id"] == U(15)
 assert find("Various Artists", "Fetenhits Real Classics")[0]["id"] == U(16)
+assert mb._find_local("Various Artists", "Fetenhits", True) == (None, False)  # Untertitel fehlt: nicht raten
 q = mb.artist("Queen", ["A Night at the Opera"])
 assert q["mbid"] == U(1) and [d["title"] for d in q["discography"]] == ["A Night at the Opera", "Greatest Hits"] and q["genres"] == ["rock"] and not q["partial"], q
 assert mb._pick_artist("Queen", ["Fremd"])["id"] == U(2) and mb._pick_artist("Königin", [])["id"] == U(1)
