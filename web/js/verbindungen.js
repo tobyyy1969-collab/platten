@@ -12,6 +12,17 @@ const span = (s) => { const m = Math.round(s / 60); return s < 90 ? `${Math.max(
 const ms = (v) => (v < 1000 ? `${nf.format(v)} ms` : `${(v / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} s`);
 const gb = (b) => `${nf.format(Math.round(b / 1e9))} GB`;
 const n = (v, one, many) => `${nf.format(v)} ${v === 1 ? one : many}`;
+const copyBox = (c) => {
+  const pct = c.running && c.total ? ` (${Math.floor((100 * c.done) / c.total)} %)` : '';
+  const day = (t) => new Date(t * 1000).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' });
+  const stand = /^\d{8}/.test(c.folder || '') ? day(Date.parse(`${c.folder.slice(0, 4)}-${c.folder.slice(4, 6)}-${c.folder.slice(6, 8)}T12:00:00`) / 1000) : '';
+  return `<section class="box"><span class="kicker">Eigene MusicBrainz-Kopie</span>
+    <b>${c.running ? `${esc(c.phase || 'Läuft')}${pct}` : c.ready ? 'Aktiv' : 'Noch nicht geladen'}</b>
+    ${c.ready && c.groups ? `<span class="muted">${nf.format(c.artists)} Interpreten und ${nf.format(c.groups)} Alben${stand ? `, Stand ${stand}` : ''}</span>` : ''}
+    ${c.error && !c.running ? `<span class="bk-warn">Letzter Versuch ging nicht: ${esc(c.error)}</span>` : ''}
+    <span class="muted">Interpreten, Diskografien und die Albumsuche kommen damit sofort vom eigenen Server. Sie erneuert sich alle vier Wochen.</span>
+    ${c.running ? '' : `<button class="btn" data-copy style="align-self:flex-start">${c.ready ? 'Jetzt erneuern' : 'Jetzt laden (etwa 3 GB)'}</button>`}</section>`;
+};
 const why = (s) => (s === 0 ? 'keine Antwort' : s === 429 ? 'zu viele Anfragen (429)' : s === 503 ? 'überlastet (503)' : `Fehler ${s}`);
 
 function card(s) {
@@ -52,6 +63,7 @@ function page(d) {
     </div>
     <h2 class="sec" style="margin-top:30px">MusicBrainz und Server</h2>
     <div class="bk-grid">
+      ${copyBox(d.copy)}
       <section class="box"><span class="kicker">Albumangaben</span><b>${missing}</b>${eta ? `<span class="muted">Dauert noch etwa ${eta}. Du kannst die Seite verlassen.</span>` : ''}
         ${!re.running && re.total ? `<span class="muted">Zuletzt neu geholt: ${nf.format(re.done - re.failed)} von ${nf.format(re.total)}</span>` : ''}
         <span class="muted">${preload}</span>
@@ -77,13 +89,15 @@ export function createConnections({ content, toast, isCurrent }) {
       if (html === shown) return;
       shown = html;
       content.innerHTML = html;
-      const b = content.querySelector('[data-refetch]');
-      if (b) b.onclick = async () => {
+      for (const [sel, url] of [['[data-refetch]', 'alben'], ['[data-copy]', 'kopie']]) {
+        const b = content.querySelector(sel);
+        if (b) b.onclick = async () => {
         b.disabled = true;
-        const res = await fetch('/api/verbindungen/alben', { method: 'POST' }).catch(() => null);
+        const res = await fetch(`/api/verbindungen/${url}`, { method: 'POST' }).catch(() => null);
         if (!res?.ok) toast('Das ließ sich gerade nicht starten.');
         tick();
-      };
+        };
+      }
     };
     const tick = async () => {
       clearTimeout(timer);
