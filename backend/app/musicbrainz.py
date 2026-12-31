@@ -398,6 +398,9 @@ def _releases(rg_id: str) -> tuple[list[dict], str | None]:
     """Alle Veröffentlichungen einer Album-Gruppe in Kurzform und das Label der ältesten.
 
     Ohne Titellisten: mit ihnen kürzt MusicBrainz die Antwort (bei "Abbey Road" kamen nur 28 von 75)."""
+    if own := mblokal.releases(rg_id):
+        label = next((r["label"] for r in sorted(own, key=lambda r: r["date"] or "9999") if r["label"]), None)
+        return [{k: v for k, v in r.items() if k != "label"} for r in own], label
     rels = _mb("release", **{"release-group": rg_id}, inc="labels media", limit=100).get("releases", [])
     label = None
     for r in sorted(rels, key=lambda r: r.get("date") or "9999"):
@@ -422,7 +425,7 @@ def release_tracks(rg_id: str, n_tracks: int, releases: list[dict] | None = None
     rid = pick_release(rg_id, n_tracks, releases)
     if not rid:
         return None
-    r = _mb(f"release/{rid}", inc="recordings artist-credits", _timeout=30)
+    r = mblokal.release(rg_id, rid) or _mb(f"release/{rid}", inc="recordings artist-credits", _timeout=30)
     tracks = []
     for disc, m in enumerate(r.get("media") or [], 1):
         for t in m.get("tracks") or []:
@@ -651,26 +654,40 @@ def _album_out(g: dict, fuzzy: bool, releases: list, label: str | None, partial:
 _loading: set[str] = set()
 
 
+def known(key: str) -> bool:
+    """Liegt zu diesem Schlüssel schon ein Ergebnis im Speicher?"""
+    return bool(db.connect().execute("SELECT 1 FROM mb_cache WHERE key=?", (key,)).fetchone())
+
+
+def later(key: str, fn) -> None:
+    """`fn` im Hintergrund ausführen, je Schlüssel einmal und höchstens vier zugleich."""
+    def run():
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            log.info("Im Hintergrund: %s", e)
+        finally:
+            with _key_locks_guard:
+                _loading.discard(key)
+    with _key_locks_guard:
+        if key in _loading or len(_loading) >= 4:
+            return
+        _loading.add(key)
+    threading.Thread(target=run, daemon=True, name="mb-later").start()
+
+
 def album_now(artist_name: str, title: str) -> dict:
     """Albumangaben ohne Warten auf musicbrainz.org: sofort aus Speicher oder eigener Kopie, der Rest folgt im Hintergrund.
     Solange noch etwas nachkommt, steht "pending" dabei."""
     key = album_key(artist_name, title)
     _carry_over(key, f"album2|{norm(artist_name)}|{norm(title)}")
-    if not mblokal.ready() or db.connect().execute("SELECT 1 FROM mb_cache WHERE key=?", (key,)).fetchone():
+    if not mblokal.ready() or known(key):
         d = album(artist_name, title)
         return {**d, "pending": True} if d.get("partial") else d
     g, fuzzy = _find_local(artist_name, title, _is_various(artist_name))
-    with _key_locks_guard:
-        if key not in _loading and len(_loading) < 4:
-            _loading.add(key)
-
-            def later():
-                try:
-                    album(artist_name, title)
-                finally:
-                    with _key_locks_guard:
-                        _loading.discard(key)
-            threading.Thread(target=later, daemon=True, name="mb-album").start()
+    if mblokal.full() and g:
+        return album(artist_name, title)  # alles steht in der Kopie
+    later(key, lambda: album(artist_name, title))
     return {**(_album_out(g, fuzzy, [], None, True) if g else {"found": False}), "pending": True}
 
 
