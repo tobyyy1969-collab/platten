@@ -94,9 +94,11 @@ def groups(artist_id: str) -> list[dict]:
 
 
 def titled(title: str) -> list[dict]:
-    """Alben aller Interpreten mit genau diesem Titel."""
+    """Sampler (Various Artists) mit genau diesem Titel."""
     con = _con()
-    return [_group(r) for r in con.execute(f"SELECT {_COLS} FROM grp g WHERE g.norm=? LIMIT 300", (norm(title),))] if con else []
+    return [_group(r) for r in con.execute(f"SELECT {_COLS} FROM grp g WHERE g.norm=? AND EXISTS"
+                                           "(SELECT 1 FROM by_artist b WHERE b.grp=g.id AND b.artist=?) LIMIT 50",
+                                           (norm(title), uuid.UUID(VARIOUS).bytes))] if con else []
 
 
 def samplers(words: list[str]) -> list[dict]:
@@ -263,7 +265,7 @@ def build(paths: dict, out) -> tuple[int, int]:
         raise RuntimeError("Die heruntergeladenen Daten sind leer")
     _write(phase="Verzeichnis wird angelegt", done=0, total=0)
     con.executescript("""CREATE INDEX name_norm ON name(norm); CREATE INDEX grp_norm ON grp(norm);
-        CREATE INDEX by_artist_a ON by_artist(artist);""")
+        CREATE INDEX by_artist_a ON by_artist(artist, grp);""")
     con.commit()
     con.close()
     return na, ng

@@ -600,9 +600,8 @@ def _find_local(artist_name: str, title: str, various: bool) -> tuple[dict | Non
     """Dieselbe Suche in der eigenen Kopie. Ohne Treffer fragt der Aufrufer musicbrainz.org (z. B. ganz neue Alben)."""
     nt = norm(title)
     if various:
-        # Gleichnamige Alben einzelner Interpreten nur nehmen, wenn es keinen Sampler gibt
-        groups = mblokal.titled(title)
-        hits = [g for g in groups if any(c["artist"]["id"] == mblokal.VARIOUS for c in g["artist-credit"])]
+        # Nur Sampler: Allerweltstitel wie „Dirty Dancing“ gibt es auch von vielen einzelnen Interpreten
+        hits = mblokal.titled(title)
         cands = [] if hits else mblokal.samplers([t for t in _title_tokens(title) if t in nt.split()])
     else:
         cands = [g for a in mblokal.artists(artist_name) for g in mblokal.groups(a["id"])]
